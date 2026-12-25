@@ -1,24 +1,31 @@
 {
   "name": "fretstorm",
-  "version": "0.1.0",
-  "description": "FRETSTORM — a neon-arcade rhythm guitar game. 5 frets + strum, scrolling note highway, browser-side auto-charting. Built with Vite + TypeScript + Canvas + Web Audio.",
+  "version": "2.0.0",
+  "private": true,
+  "description": "FRETSTORM: a five-fret rhythm guitar game for the browser. Plays its own synthesised songs or charts the music you already own.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
+    "test": "node --test 'tests/unit/*.test.ts'",
     "test:e2e": "vite build && node tests/e2e/run.mjs",
-    "test:e2e:library": "node tests/e2e/run-dev.mjs",
-    "test:e2e:remote": "vite build && node tests/e2e/run-remote.mjs",
     "host": "node tools/library-host.mjs",
+    "host:pair": "node tools/library-host.mjs pair",
     "host:install": "bash tools/autostart.sh install",
     "host:uninstall": "bash tools/autostart.sh uninstall"
   },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "three": "^0.188.0"
+  },
   "devDependencies": {
-    "playwright": "^1.61.0",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "playwright": "^1.66.1",
     "qrcode-terminal": "^0.12.0",
-    "typescript": "^5.5.4",
-    "vite": "^5.4.2"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
   }
 }

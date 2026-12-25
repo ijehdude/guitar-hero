@@ -1,19 +1,33 @@
 /**
- * Self-contained E2E runner: serves the production build with Vite's preview
- * server, points the smoke test at it, then tears down. Assumes `vite build`
- * has run (the npm script chains it).
+ * Runs the browser tests against the finished build, a few at a time, each in its own process.
+ *   npm run test:e2e              all of them
+ *   npm run test:e2e -- touch     only those whose name contains "touch"
+ *   BASE_URL=https://… node tests/e2e/run.mjs keys    against a deployed copy
  */
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
 import { preview } from "vite";
 
-const PORT = 4317;
-const server = await preview({
-  preview: { port: PORT, host: false, strictPort: true },
+const here = import.meta.dirname, AT_ONCE = Number(process.env.AT_ONCE ?? 4);
+if (process.argv[2] === "--one") {
+  const { default: run } = await import(path.join(here, process.argv[3]));
+  try { await run(); process.exit(0); } catch (e) { console.error(e.stack ?? e); process.exit(1); }
+}
+/** The longest go first, so that nothing long is left running alone at the end. */
+const LONG = ["touch", "keys", "lesson", "practice", "offline"];
+const rank = (f) => { const i = LONG.findIndex((l) => f.startsWith(l)); return i < 0 ? LONG.length : i; };
+const want = process.argv.slice(2), files = fs.readdirSync(here).filter((f) => f.endsWith(".test.mjs") && (!want.length || want.some((w) => f.includes(w)))).sort((a, b) => rank(a) - rank(b));
+const server = process.env.BASE_URL ? null : await preview({ root: path.join(here, "../.."), preview: { port: 4180, strictPort: true }, logLevel: "error" });
+let failed = 0;
+const one = (f) => new Promise((done) => {
+  const t0 = Date.now(), p = spawn(process.execPath, [import.meta.filename, "--one", f], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
+  const timer = setTimeout(() => { out += "took too long"; p.kill("SIGKILL"); }, 120000);
+  p.on("exit", (code) => { clearTimeout(timer); if (code) failed++; console.log(`${code ? "✗" : "✓"} ${f.replace(".test.mjs", "")} ${((Date.now() - t0) / 1000).toFixed(1)}s${code ? "\n" + out.split("\n").slice(0, 14).join("\n") : ""}`); done(); });
 });
-process.env.BASE_URL = `http://localhost:${PORT}`;
-console.log(`[e2e] serving dist/ on ${process.env.BASE_URL}`);
-
-// smoke.mjs runs on import and calls process.exit() with the result code,
-// which also tears down this preview server.
-await import("./smoke.mjs");
-// (unreached — smoke.mjs exits) keep a reference so the server isn't GC'd early
-void server;
+await Promise.all(Array.from({ length: AT_ONCE }, async () => { for (let f = files.shift(); f; f = files.shift()) await one(f); }));
+await server?.close();
+console.log(failed ? `${failed} failed` : "all passed");
+process.exit(failed ? 1 : 0);
