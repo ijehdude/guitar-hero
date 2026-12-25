@@ -38,5 +38,24 @@ export default async function () {
   assert.equal(await page.locator(".tile[data-id=paper-crowns] .stars").count(), 1, "stars on the poster");
   await page.reload();
   await page.waitForSelector(".tile[data-id=paper-crowns] .stars");
+
+  // Escape goes back one step at a time: from a panel, then from the song.
+  await page.locator(".tile").first().focus();
+  await page.keyboard.press("Enter");
+  await ready(t);
+  await press(t, "Practice a part");
+  await page.waitForSelector("dialog[open]");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog", { state: "detached" });
+  assert.equal(await page.locator(".sheet").count(), 1, "the song is still open");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".sheet", { state: "detached" });
+  assert.match(await page.evaluate(() => document.activeElement.textContent), /Paper Crowns/, "back where you were on the wall");
+  for (const n of [1, 2, 0]) { // flicking through songs quickly must not trip over its own animation
+    await page.locator(".tile").nth(n).click();
+    await page.waitForSelector(".sheet .go");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".sheet", { state: "detached" });
+  }
   await t.close();
 }

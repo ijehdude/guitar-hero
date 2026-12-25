@@ -30,7 +30,8 @@ export class Input {
   private readonly fingers = new Map<number, { lane: number; y: number; bend: number }>();
   private readonly holds = new Int8Array(LANES);
   private at = 0;
-  private padWas = 0;
+  /** Per controller, so that a second one lying on the sofa does not lift the first one's fingers. */
+  private readonly pads = new Map<number, { bits: number; rest: number }>();
   private wobble = 0;
   private whammyKey = false;
   private lastWhammy = 0;
@@ -135,8 +136,10 @@ export class Input {
     if (b(13) || (guitar && Math.abs(hat - 0.14) < 0.1)) bits |= 64;
     if (b(9)) bits |= 128;
     if (b(8) || (!guitar && b(3)) || (guitar && (p.axes[3] ?? 0) > 0.75)) bits |= 256;
-    const was = this.padWas;
-    this.padWas = bits;
+    const w = p.axes[guitar ? 2 : 3] ?? 0, mem = this.pads.get(p.index) ?? { bits: 0, rest: w }, was = mem.bits;
+    mem.bits = bits;
+    mem.rest = Math.min(mem.rest, w); // a whammy bar rests at its lowest, wherever this model puts that
+    this.pads.set(p.index, mem);
     if (this.enabled) {
       this.at = p.timestamp > now - 60 && p.timestamp <= now + 20 ? p.timestamp : now;
       for (let i = 0; i < LANES; i++) { const k = 1 << i; if (bits & k && !(was & k)) this.down(i); else if (!(bits & k) && was & k) this.up(i); }
@@ -144,8 +147,7 @@ export class Input {
       if (bits & 256 && !(was & 256)) this.on.star();
     }
     if (bits & 128 && !(was & 128)) this.on.pause();
-    const w = p.axes[guitar ? 2 : 3] ?? 0;
-    return guitar ? Math.max(0, Math.min(1, (w + 1) / 2 - 0.08)) : Math.abs(w) > 0.2 ? Math.abs(w) : 0;
+    return guitar ? Math.max(0, Math.min(1, (w - mem.rest) / 2 - 0.08)) : Math.abs(w) > 0.2 ? Math.abs(w) : 0;
   }
 
   dispose(): void { this.off.abort(); }

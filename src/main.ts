@@ -39,15 +39,23 @@ for (const e of ["pointerdown", "keydown"]) window.addEventListener(e, () => { v
 
 // --- the wall and the song sheet ---------------------------------------------
 
+/** The poster that flies between the wall and the song page. Only one may carry the name at a time, or the browser drops the animation. */
+let flier: HTMLElement | null = null, landed = 0;
+function fly(e: HTMLElement | null): void {
+  clearTimeout(landed);
+  if (flier) flier.style.viewTransitionName = "";
+  flier = e;
+  if (e) e.style.viewTransitionName = "poster";
+}
+
 function openSheet(song: Song, from: HTMLElement): void {
   if (sheet) return;
   tile = from;
   const small = from.querySelector<HTMLElement>("canvas");
   const s = (sheet = new Sheet(lib, song, { closed: closeSheet, go }));
-  if (small) small.style.viewTransitionName = "poster";
+  fly(small);
   morph(() => {
-    if (small) small.style.viewTransitionName = "";
-    s.canvas.style.viewTransitionName = "poster";
+    fly(s.canvas);
     wall.el.inert = true;
     document.body.classList.add("up");
     document.body.append(s.el);
@@ -63,7 +71,8 @@ function closeSheet(): void {
   morph(() => {
     s.el.remove();
     toWall();
-    if (small) { small.style.viewTransitionName = "poster"; setTimeout(() => { small.style.viewTransitionName = ""; }, 600); }
+    fly(small);
+    landed = window.setTimeout(() => fly(null), 600);
     tile?.focus({ preventScroll: true });
   });
 }

@@ -31,6 +31,8 @@ const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRigh
 export function steer(active: () => boolean): void {
   window.addEventListener("keydown", (e) => {
     if (!active() || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    // An open panel deals with Escape itself.
+    if (e.key === "Escape") { if (!e.repeat && !document.querySelector("dialog[open]") && goBack()) e.preventDefault(); return; }
     const t = e.target as HTMLElement;
     if (t instanceof HTMLInputElement && (t.type === "range" ? e.key === "ArrowLeft" || e.key === "ArrowRight" : e.key !== "ArrowDown")) return;
     if (t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type === "radio")) return;

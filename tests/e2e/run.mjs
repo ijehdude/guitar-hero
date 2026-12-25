@@ -15,7 +15,7 @@ if (process.argv[2] === "--one") {
   try { await run(); process.exit(0); } catch (e) { console.error(e.stack ?? e); process.exit(1); }
 }
 /** The longest go first, so that nothing long is left running alone at the end. */
-const LONG = ["touch", "keys", "lesson", "practice", "offline"];
+const LONG = ["touch", "keys", "guitar", "lesson", "practice", "offline"];
 const rank = (f) => { const i = LONG.findIndex((l) => f.startsWith(l)); return i < 0 ? LONG.length : i; };
 const want = process.argv.slice(2), files = fs.readdirSync(here).filter((f) => f.endsWith(".test.mjs") && (!want.length || want.some((w) => f.includes(w)))).sort((a, b) => rank(a) - rank(b));
 const server = process.env.BASE_URL ? null : await preview({ root: path.join(here, "../.."), preview: { port: 4180, strictPort: true }, logLevel: "error" });
