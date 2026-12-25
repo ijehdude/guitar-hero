@@ -166,7 +166,7 @@ export class Show {
     const t = this.paused ? this.pausedAt : this.heard(now);
     this.input.poll(now, dt);
     if (!this.paused && !this.over) this.step(t, dt);
-    this.draw(t + (this.paused ? 0 : SCREEN + settings.videoMs / 1000), dt, now);
+    this.draw(t + (this.paused ? 0 : SCREEN + settings.videoMs / 1000), dt);
   };
 
   private step(t: number, dt: number): void {
@@ -194,7 +194,7 @@ export class Show {
     }
   }
 
-  private draw(t: number, dt: number, now: number): void {
+  private draw(t: number, dt: number): void {
     const { judge, tally } = this, m = this.mood.at(t), holding = judge.holding;
     const f: Frame = {
       t, beat: timeToBeat(this.map.beats, t), dt: this.paused ? 0 : dt, ...m,
@@ -203,7 +203,7 @@ export class Show {
       holding: holding >= 0 ? this.gig.chart.notes[holding].frets : 0, paused: this.paused,
     };
     this.stage.drawNotes(f, holding);
-    this.stage.render(f, now);
+    this.stage.render(f);
   }
 
   // --- what the player did ---------------------------------------------------

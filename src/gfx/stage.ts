@@ -1,5 +1,6 @@
 /** The whole picture. Feed it a Frame, tell it what was hit, and it draws the show. */
 import * as THREE from "three";
+import { Pace } from "./pace.ts";
 import type { Print } from "../library/catalog.ts";
 import { hash } from "../library/catalog.ts";
 import { plates } from "../art/motifs.ts";
@@ -11,7 +12,6 @@ import { Fire } from "./fire.ts";
 import { Venue } from "./venue.ts";
 import { Post } from "./post.ts";
 
-const STEPS = [1, 0.85, 0.72, 0.6, 0.5, 0.42];
 
 export class Stage {
   readonly canvas: HTMLCanvasElement;
@@ -32,10 +32,7 @@ export class Stage {
   private shake = 0;
   private nudge = 0;
   private clock = 0;
-  private step = 0;
-  private slow = 0;
-  private quick = 0;
-  private settled = 0;
+  private readonly pacer = new Pace();
   private maxRatio = 1;
   private sized = "";
   private lost = false;
@@ -111,7 +108,7 @@ export class Stage {
     const w = Math.max(1, Math.round(box.width)), h = Math.max(1, Math.round(box.height));
     // Never ask for more pixels than the eye or the GPU can use.
     const budget = this.opts.quality === "high" ? 5.2e6 : this.rich ? 3.7e6 : 2.6e6;
-    const ratio = Math.min(this.maxRatio, window.devicePixelRatio || 1, Math.sqrt(budget / (w * h))) * STEPS[this.step];
+    const ratio = Math.min(this.maxRatio, window.devicePixelRatio || 1, Math.sqrt(budget / (w * h))) * this.pacer.scale;
     const key = `${w}x${h}@${ratio.toFixed(3)}`;
     if (key === this.sized) return;
     this.sized = key;
@@ -149,10 +146,10 @@ export class Stage {
   miss(): void { if (this.opts.shake) this.shake = Math.min(1, this.shake + 0.35); }
   starBurst(): void { this.post.wash = 0.55; this.post.punch = 5; this.nudge = 2.2; }
 
-  render(f: Frame, now: number): void {
+  render(f: Frame): void {
     if (this.lost) return;
     this.clock += f.dt;
-    this.pace(f, now);
+    this.pace(f);
     const k = (r: number) => Math.exp(-f.dt * r);
     this.neck.update(f);
     this.fire.update(f, this.clock);
@@ -169,16 +166,11 @@ export class Stage {
 
   drawNotes(f: Frame, holdingNote: number): void { this.gems.update(f, holdingNote); }
 
-  /** Trade resolution for smoothness when the device cannot keep up. */
-  private pace(f: Frame, now: number): void {
-    if (this.opts.quality === "high" || f.paused || f.dt <= 0 || f.dt > 0.2) return;
-    if (!this.settled) this.settled = now;
-    if (now - this.settled < 900) return; // ignore the first second of shader warm-up
-    if (f.dt > 0.0212) this.slow += f.dt; else { this.slow = Math.max(0, this.slow - f.dt * 0.5); this.quick += f.dt; }
-    if (this.slow > 0.55 && this.step < STEPS.length - 1) { this.step++; this.slow = 0; this.quick = 0; this.settled = now; this.resize(); }
+  private pace(f: Frame): void {
+    if (this.opts.quality !== "high" && !f.paused && f.dt > 0 && f.dt < 0.2 && this.pacer.feed(f.dt)) this.resize();
   }
 
-  get quality(): { scale: number; size: string } { return { scale: STEPS[this.step], size: this.sized }; }
+  get quality(): { scale: number; size: string } { return { scale: this.pacer.scale, size: this.sized }; }
 
   dispose(): void {
     this.watch.disconnect();
