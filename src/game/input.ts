@@ -42,14 +42,13 @@ export class Input {
     this.on = on;
     this.surface = surface;
     this.lanesAt = lanesAt;
-    const bind = (code: string, down: () => void, up?: () => void) => { this.keys.set(code, down); if (up) this.ups.set(code, up); };
-    for (let i = 0; i < LANES; i++) {
-      bind(`Digit${i + 1}`, () => this.down(i), () => this.up(i));
-      bind(b.frets[i], () => this.down(i), () => this.up(i));
-    }
+    const bind = (code: string, down: () => void, up?: () => void) => { this.keys.set(code, down); if (up) this.ups.set(code, up); else this.ups.delete(code); };
+    // The spare keys go first, so that a key the player has chosen always wins.
+    for (let i = 0; i < LANES; i++) bind(`Digit${i + 1}`, () => this.down(i), () => this.up(i));
+    bind("Enter", () => on.strum(this.at));
+    for (let i = 0; i < LANES; i++) bind(b.frets[i], () => this.down(i), () => this.up(i));
     bind(b.strumDown, () => on.strum(this.at));
     bind(b.strumUp, () => on.strum(this.at));
-    bind("Enter", () => on.strum(this.at));
     bind(b.star, () => on.star());
     bind(b.whammy, () => { this.whammyKey = true; }, () => { this.whammyKey = false; });
     bind("Escape", () => on.pause());
@@ -137,7 +136,7 @@ export class Input {
     if (b(9)) bits |= 128;
     if (b(8) || (!guitar && b(3)) || (guitar && (p.axes[3] ?? 0) > 0.75)) bits |= 256;
     const w = p.axes[guitar ? 2 : 3] ?? 0, mem = this.pads.get(p.index) ?? { bits: 0, rest: w }, was = mem.bits;
-    mem.bits = bits;
+    mem.bits = this.enabled ? bits : bits & ~31; // frets still held when play resumes count as pressed then
     mem.rest = Math.min(mem.rest, w); // a whammy bar rests at its lowest, wherever this model puts that
     this.pads.set(p.index, mem);
     if (this.enabled) {

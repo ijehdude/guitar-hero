@@ -33,8 +33,14 @@ const wall = new Wall(lib, { open: openSheet, settings: () => openSettings(), co
 document.getElementById("app")!.replaceChildren(wall.el);
 void typeReady().then(() => { wall.start(); sheet?.print(); });
 void lib.open();
-steer(() => !show);
+steer(() => !show || document.querySelector("dialog[open]") !== null);
 if (paired) openConnect(lib);
+// A pairing link opened in the tab the game is already in does not load the page again.
+window.addEventListener("hashchange", () => {
+  if (!takePairing()) return;
+  void lib.connect();
+  if (show || document.querySelector("dialog[open]")) toast("Paired with your computer."); else openConnect(lib);
+});
 for (const e of ["pointerdown", "keydown"]) window.addEventListener(e, () => { void unlock().then(() => setVolume(settings.volume)); }, { capture: true, passive: true });
 
 // --- the wall and the song sheet ---------------------------------------------

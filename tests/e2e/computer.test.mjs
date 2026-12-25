@@ -19,6 +19,13 @@ export default async function () {
     await page.keyboard.press("Escape");
     await page.waitForSelector("dialog", { state: "detached" });
     assert.equal(await page.locator(".tile[data-id=smoke-on-the-water]").count(), 1);
+
+    // The same link opened in the tab the game is already in.
+    await page.evaluate((link) => { window.same = true; window.__fretstorm.change({ host: null }); location.hash = link; }, `#connect=${encodeURIComponent(`http://localhost:${port}`)}~${encodeURIComponent("e2e token/&~")}`);
+    await page.waitForSelector("dialog >> text=Connected");
+    assert.ok(await page.evaluate(() => window.same && !location.hash && window.__fretstorm.settings.host), "paired without leaving the page");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("dialog", { state: "detached" });
     await openSong(t, /Smoke on the Water/);
     await ready(t);
     assert.equal(await page.locator(".problem").textContent(), "");

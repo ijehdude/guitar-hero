@@ -15,6 +15,7 @@ export function onBack(f: () => void): () => void {
 }
 export function goBack(): boolean { const f = stack.pop(); f?.(); return !!f; }
 window.addEventListener("popstate", () => {
+  if (/[#&]connect=/.test(location.hash)) return; // a pairing link opened in this tab, not a way back
   guarded = false;
   if (!stack.length) { history.back(); return; } // nothing open: let them leave
   goBack();

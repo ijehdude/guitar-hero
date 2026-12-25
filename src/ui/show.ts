@@ -54,6 +54,7 @@ export class Show {
   private readonly shift: number;
   private readonly from: number;
   private readonly to: number;
+  private readonly speed: number;
   private stage: Stage;
   private canvas!: HTMLCanvasElement;
   private lanes: number[] = [];
@@ -84,6 +85,7 @@ export class Show {
     this.from = span?.from ?? 0;
     this.to = span?.to ?? this.map.duration;
     this.shift = span?.audioFrom ?? 0;
+    this.speed = span?.speed ?? 1;
     this.style = gig.mode === "watch" ? "tap" : guitarPad() ? "strum" : this.touch ? "tap" : settings.keys;
     this.tally = new Tally(this.map, chart, { autoStar: settings.autoStar || this.touch, canFail: gig.mode === "show" && !settings.noFail });
     this.judge = new Judge(notes, this.style, WINDOW[chart.difficulty] * (settings.forgiving || gig.mode === "lesson" ? ASSIST : 1), {
@@ -107,9 +109,10 @@ export class Show {
       this.hud.el.prepend(h("div", { class: "pads" + (settings.lefty ? " lefty" : "") }, this.pads));
     }
     document.body.append(this.el);
-    this.stage = this.mountStage();
+    // Without a stage there is no show: take down what is already up, or it would cover the menus.
+    try { this.stage = this.mountStage(); } catch (e) { this.player.dispose(); this.el.remove(); throw e; }
     this.input = new Input(this.el.querySelector<HTMLElement>(".stage")!, settings.bindings, () => this.lanes, {
-      press: (l, at) => { this.pads[l]?.classList.add("down"); if (this.live(at)) this.judge.press(l, this.heard(at)); },
+      press: (l, at) => { this.pads[l]?.classList.add("down"); if (this.live(at)) this.judge.press(l, this.heard(at)); else if (!this.bot) this.judge.held |= 1 << l; }, // fingers may settle during the run-up
       release: (l, at) => { this.pads[l]?.classList.remove("down"); if (!this.bot) this.judge.release(l, this.heard(at)); },
       strum: (at) => { if (this.live(at)) this.judge.strum(this.heard(at)); },
       star: () => this.fireStar(), whammy: (v) => { this.bend = v; }, pause: () => this.pause(),
@@ -131,17 +134,18 @@ export class Show {
   // --- time ------------------------------------------------------------------
 
   /** Song time the player is hearing at a performance.now() moment. */
-  private heard(perf: number): number { return this.player.time(perf) + this.shift - settings.audioMs / 1000; }
+  private heard(perf: number): number { return this.player.time(perf - settings.audioMs) + this.shift; }
   private live(at: number): boolean { return !this.bot && !this.paused && !this.over && this.heard(at) >= this.quietUntil; }
 
   private begin(): void {
     prepare(["stick", "star", "charge", ...(settings.hitSound > 0 ? (["tap"] as const) : []), ...(this.style === "strum" ? (["clank"] as const) : [])]);
     void unlock();
     void this.wake();
-    const first = this.gig.chart.notes.find((n) => n.t >= this.from)?.t ?? this.from;
+    // The first note of a part may be played a hair before the beat the part starts on.
+    const start = this.from - 0.05, first = Math.max(this.from, this.gig.chart.notes.find((n) => n.t >= start)?.t ?? this.from);
     const run = this.gig.span ? this.from - this.shift : -Math.max(1.2, 3 - (first - this.from));
-    this.judge.skipTo(this.from);
-    this.bot?.skipTo(this.from);
+    this.judge.skipTo(start);
+    this.bot?.skipTo(start);
     // Song time inside the player starts at the first sample it was given.
     this.player.play(this.gig.span ? 0 : run, 0.25, this.gig.span ? 0.4 : 0);
     if (first - this.from < 2.6) this.countIn(first);
@@ -166,7 +170,7 @@ export class Show {
     const t = this.paused ? this.pausedAt : this.heard(now);
     this.input.poll(now, dt);
     if (!this.paused && !this.over) this.step(t, dt);
-    this.draw(t + (this.paused ? 0 : SCREEN + settings.videoMs / 1000), dt);
+    this.draw(t + (this.paused ? 0 : (SCREEN + settings.videoMs / 1000) * this.speed), dt);
   };
 
   private step(t: number, dt: number): void {
@@ -257,8 +261,9 @@ export class Show {
     this.catchBack();
     if (this.stale) this.restage();
     // Run up to the place you left, with the notes you had not reached yet.
-    const back = Math.max(this.from - (this.gig.span ? 0 : 1), this.pausedAt - 2);
-    this.quietUntil = this.pausedAt - 0.02;
+    // Pausing again on the way there does not move the place: the notes before it are already settled.
+    this.quietUntil = Math.max(this.quietUntil, this.pausedAt - 0.02);
+    const back = Math.max(this.from - (this.gig.span ? 0 : 1), this.quietUntil - 1.98);
     this.player.play(back - this.shift, 0.2, 0.35);
     this.paused = false;
     this.last = performance.now();
@@ -297,9 +302,15 @@ export class Show {
     this.measure();
     return st;
   }
-  private restage(): void { this.stale = false; this.stage.dispose(); this.mountStage(); }
+  private restage(): void {
+    this.stale = false;
+    this.stage.dispose();
+    this.mountStage();
+    this.hud.el.querySelector(".pads")?.classList.toggle("lefty", settings.lefty);
+  }
 
   private measure(): void {
+    this.stage.resize(); // it would hear of a turned phone only after the lanes have been read from it
     const box = this.el.getBoundingClientRect(), aspect = box.width / Math.max(1, box.height), f = framing(aspect, this.touch);
     this.el.style.setProperty("--horizon", `${(1 - f.horizon) * 100}%`);
     this.el.style.setProperty("--strike", `${(1 - f.strike) * 100}%`);

@@ -27,6 +27,9 @@ export default async function () {
   const wide = await game(page, (g) => g.show.lanes);
   assert.ok(Math.abs(wide[0] - 0.1) < 0.01 && Math.abs(wide[4] - 0.9) < 0.01, "lanes spread to the thumbs");
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  const tall = await game(page, (g) => g.show?.lanes);
+  if (tall) assert.ok(Math.abs(tall[0] - xs[0]) < 0.01 && Math.abs(tall[4] - xs[4]) < 0.01, "lanes are back under their rings");
   await page.waitForSelector(".results");
   const [hit, all] = (await page.locator(".stats dd").first().textContent()).split(" of ").map(Number);
   assert.ok(all > 10 && hit / all > 0.85, `hit ${hit} of ${all}`);

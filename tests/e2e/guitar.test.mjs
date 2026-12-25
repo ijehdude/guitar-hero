@@ -37,7 +37,7 @@ export default async function () {
     s.seek(from);
     let i = notes.findIndex((n) => n.t >= from + 0.05), down = false;
     const step = () => {
-      if (window.__fretstorm.show !== s || s.info.over) return;
+      if (window.__fretstorm.show !== s || s.info.over || window.rest) return;
       const n = notes[i], now = s.info.t;
       if (down) { window.hold(13, false); down = false; }
       if (n && now >= n.t - 0.045) for (let l = 0; l < 5; l++) window.hold(map[l], !!(n.frets >> l & 1));
@@ -52,5 +52,13 @@ export default async function () {
   await tap(9); // start pauses
   await page.waitForSelector("dialog[open]");
   assert.ok(await game(page, (g) => g.show.info.paused));
+  await page.evaluate(() => { window.rest = true; for (let i = 0; i < 17; i++) window.hold(i, false); });
+  await page.waitForTimeout(60);
+  await page.evaluate(() => window.hold(3, true)); // yellow, held from before play resumes
+  await page.getByRole("button", { name: "Keep playing" }).focus();
+  await tap(0); // green carries on, without a keyboard in reach
+  await page.waitForSelector("dialog", { state: "detached" });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await game(page, (g) => [g.show.info.paused, g.show.judge.held]), [false, 4], "playing again, with the finger where it is");
   await t.close();
 }

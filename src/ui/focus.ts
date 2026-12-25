@@ -27,7 +27,7 @@ export function move(dx: number, dy: number): boolean {
 
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
-/** Menus only: `active` says whether a song is being played instead. */
+/** Menus only: `active` is false while a song is being played instead. */
 export function steer(active: () => boolean): void {
   window.addEventListener("keydown", (e) => {
     if (!active() || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -42,7 +42,7 @@ export function steer(active: () => boolean): void {
   let was = 0, again = 0;
   const poll = (now: number) => {
     requestAnimationFrame(poll);
-    if (!active() || document.hidden) return;
+    if (document.hidden) return;
     let bits = 0;
     for (const p of navigator.getGamepads?.() ?? []) {
       if (!p?.connected) continue;
@@ -50,6 +50,7 @@ export function steer(active: () => boolean): void {
       if (b(12) || y < -0.6) bits |= 1; if (b(13) || y > 0.6) bits |= 2; if (b(14) || x < -0.6) bits |= 4; if (b(15) || x > 0.6) bits |= 8;
       if (b(0)) bits |= 16; if (b(1)) bits |= 32;
     }
+    if (!active()) { was = bits; return; } // a fret held as the song stops is not a choice
     const fresh = bits & ~was, held = bits & 15 && now > again;
     if (fresh & 15 || held) {
       const m = fresh & 15 || bits & 15;
