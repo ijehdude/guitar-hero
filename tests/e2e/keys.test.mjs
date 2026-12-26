@@ -30,7 +30,7 @@ export default async function () {
   const [hit, all] = (await page.locator(".stats dd").first().textContent()).split(" of ").map(Number);
   assert.ok(due > 8 && Math.abs(all - due) <= 1, `${all} notes counted, ${due} were due`);
   assert.ok(hit / all > 0.93, `hit ${hit} of ${all}`);
-  assert.match(await page.locator(".sheet-head h2").textContent(), /New best|Every single note/);
+  assert.match(await page.locator(".sheet-head h2").textContent(), /They want an encore|Every single note|Good show/);
   await pressable(page, "results");
 
   await press(t, "Back to the wall");

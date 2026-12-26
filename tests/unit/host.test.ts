@@ -28,6 +28,10 @@ before(async () => {
   fs.writeFileSync(path.join(dir, "A & B - Café #1.mp3"), "0123456789");
   fs.writeFileSync(path.join(dir, "Tone.flac"), "flac");
   fs.writeFileSync(path.join(dir, "notes.txt"), "private");
+  fs.writeFileSync(path.join(root, "elsewhere.mp3"), "linked");
+  fs.symlinkSync(path.join(root, "elsewhere.mp3"), path.join(dir, "Linked - Song.mp3"));
+  fs.symlinkSync(path.join(root, "gone.mp3"), path.join(dir, "Dead - Link.mp3"));
+  fs.symlinkSync(path.join(root, "music-private"), path.join(dir, "Folder.mp3"));
   host = spawn(process.execPath, [path.resolve(import.meta.dirname, "../../tools/library-host.mjs")], { env: { ...process.env, MUSIC_DIR: dir, HOST_PORT: String(PORT), NO_TUNNEL: "1", APP_URL: APP, PUBLIC_URL: "https://perm.example" }, stdio: ["ignore", "pipe", "pipe"] });
   host.stdout!.on("data", (d) => { log += d; });
   host.stderr!.on("data", (d) => { log += d; });
@@ -43,7 +47,8 @@ test("nothing without the token", async () => {
 
 test("lists music and only music", async () => {
   const r = await raw(`/manifest?${t}`);
-  assert.deepEqual(JSON.parse(r.body.toString()), { files: ["A & B - Café #1.mp3", "Tone.flac"] });
+  assert.deepEqual(JSON.parse(r.body.toString()), { files: ["A & B - Café #1.mp3", "Linked - Song.mp3", "Tone.flac"] }, "links that lead to a file count, others do not");
+  assert.equal((await raw(`/audio/${encodeURIComponent("Linked - Song.mp3")}?${t}`)).body.toString(), "linked");
   assert.equal(r.headers["access-control-allow-origin"], APP);
 });
 
@@ -87,4 +92,55 @@ test("answers the browser's preflight", async () => {
 test("keeps the token out of the log", () => {
   assert.match(log, /host:pair/);
   assert.ok(!log.includes(TOKEN), "the log must not hold the key");
+});
+
+/** Runs a second host on its own folder until it stops, or for a moment. */
+async function brief(files: Record<string, string>, spoil = (_dir: string) => {}, env: Record<string, string> = {}) {
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), "fretstorm-host-")), config = path.join(own, ".host.json");
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(own, f), text);
+  spoil(own);
+  const p = spawn(process.execPath, [path.resolve(import.meta.dirname, "../../tools/library-host.mjs")], { env: { ...process.env, MUSIC_DIR: own, HOST_PORT: String(PORT + 2000), NO_TUNNEL: "", APP_URL: APP, PUBLIC_URL: "https://new.example", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  let said = "";
+  const code = await new Promise<number | "running" | "silent" | null>((ok) => {
+    p.on("close", ok);
+    setTimeout(() => ok("silent"), 8000).unref();
+    for (const out of [p.stdout!, p.stderr!]) out.on("data", (d) => { said += d; if (said.includes("host:pair")) ok("running"); });
+  });
+  p.kill();
+  const left = fs.readFileSync(config, "utf8"), others = fs.readdirSync(own);
+  fs.rmSync(own, { recursive: true, force: true });
+  return { code, said, left, others };
+}
+
+test("a damaged config is left for its owner to repair, not replaced with a new key", async () => {
+  const r = await brief({ ".host.json": '{"token":"abc' });
+  assert.equal(r.code, 1);
+  assert.match(r.said, /damaged/);
+  assert.equal(r.left, '{"token":"abc');
+  assert.ok(!r.said.includes("abc"));
+});
+
+test("the config is changed in one step, or not at all", async () => {
+  const good = await brief({ ".host.json": JSON.stringify({ token: "abc", mine: 1 }) });
+  assert.equal(good.code, "running");
+  assert.deepEqual(JSON.parse(good.left), { token: "abc", mine: 1, lastUrl: "https://new.example" });
+  assert.deepEqual(good.others, [".host.json"]);
+  const bad = await brief({ ".host.json": JSON.stringify({ token: "abc" }) }, (d) => fs.mkdirSync(path.join(d, ".host.json.new", "x"), { recursive: true })); // nowhere to write
+  assert.equal(bad.code, "running", "the music still plays");
+  assert.deepEqual(JSON.parse(bad.left), { token: "abc" });
+});
+
+test("a tunnel that will not open stops the host, so that it is started again", async () => {
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "fretstorm-tools-")), tool = path.join(tools, "cloudflared");
+  const config = { ".host.json": JSON.stringify({ token: "abc", lastUrl: "https://old.example" }) }, env = { PUBLIC_URL: "", PATH: tools };
+  try {
+    fs.writeFileSync(tool, "#!/bin/sh\necho 'no connection' >&2\nexit 1\n", { mode: 0o755 });
+    const offline = await brief(config, undefined, env);
+    assert.equal(offline.code, 1);
+    assert.match(offline.said, /could not be opened \(1\)/);
+    fs.writeFileSync(tool, "#!/bin/sh\necho 'https://some-words.trycloudflare.com'\nexec /bin/sleep 20\n", { mode: 0o755 });
+    const online = await brief(config, undefined, env);
+    assert.equal(online.code, "running");
+    assert.equal(JSON.parse(online.left).lastUrl, "https://some-words.trycloudflare.com");
+  } finally { fs.rmSync(tools, { recursive: true, force: true }); }
 });

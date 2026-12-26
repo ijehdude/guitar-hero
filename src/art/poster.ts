@@ -13,11 +13,12 @@ const CAP = 0.686; // cap height of the face, per em
 type Ctx = CanvasRenderingContext2D;
 export interface Billing { id: string; title: string; artist: string; print: Print }
 
-interface Line { text: string; font: string; size: number; cap: number; left: number; width: number }
+/** `rise` is ink above the height of the capitals, as in \u00DC; `drop` is ink below the baseline, as in Q. */
+interface Line { text: string; font: string; size: number; cap: number; rise: number; drop: number; left: number; width: number }
 
 const measure = (() => {
   let c: Ctx | null = null;
-  const seen = new Map<string, { left: number; width: number }>();
+  const seen = new Map<string, { left: number; width: number; rise: number; drop: number }>();
   return (text: string, wide: string) => {
     const k = wide + text;
     let m = seen.get(k);
@@ -25,7 +26,7 @@ const measure = (() => {
       c ??= document.createElement("canvas").getContext("2d")!;
       c.font = `900 ${wide} 200px ${FACE}`;
       const t = c.measureText(text);
-      m = { left: t.actualBoundingBoxLeft / 200, width: (t.actualBoundingBoxLeft + t.actualBoundingBoxRight) / 200 };
+      m = { left: t.actualBoundingBoxLeft / 200, width: (t.actualBoundingBoxLeft + t.actualBoundingBoxRight) / 200, rise: Math.max(0, t.actualBoundingBoxAscent / 200 - CAP), drop: Math.max(0, t.actualBoundingBoxDescent / 200) };
       if (document.fonts.check(`900 20px ${FACE}`)) seen.set(k, m);
     }
     return m;
@@ -37,9 +38,16 @@ function set(text: string, measureW: number, cap: number): Line {
   let best: Line | null = null, off = Infinity;
   for (const wide of WIDTHS) {
     const m = measure(text, wide), size = measureW / m.width, e = Math.abs(Math.log((size * CAP) / cap));
-    if (e < off) { off = e; best = { text, font: `900 ${wide} `, size, cap: size * CAP, left: m.left * size, width: measureW }; }
+    if (e < off) { off = e; best = { text, font: `900 ${wide} `, size, cap: size * CAP, rise: m.rise * size, drop: m.drop * size, left: m.left * size, width: measureW }; }
   }
   return best!;
+}
+
+/** Baselines from the top of the block, and how tall it all is. Lines sit a gap apart, or further where their ink would meet. */
+function stack(lines: Line[], gap: number): { base: number[]; tall: number } {
+  let y = 0;
+  const base = lines.map((l, i) => { const over = i ? Math.max(gap, lines[i - 1].drop + l.rise + gap * 0.4) : Math.max(0, l.rise - gap * 0.5); return (y += over + l.cap); });
+  return { base, tall: y + Math.max(0, lines.at(-1)!.drop - gap) };
 }
 
 /** Break a title into the lines that best fill a block. */
@@ -52,7 +60,7 @@ export function setTitle(title: string, w: number, h: number): Line[] {
     for (let i = 1; i < n; i++) if (cut >> (i - 1) & 1) rows.push(words[i]); else rows[rows.length - 1] += " " + words[i];
     if (rows.length > 5) continue;
     const gap = h * 0.045, lines = rows.map((r) => set(r, w, (h - gap * (rows.length - 1)) / rows.length));
-    const tall = lines.reduce((s, l) => s + l.cap, 0) + gap * (rows.length - 1);
+    const { tall } = stack(lines, gap);
     const caps = lines.map((l) => l.cap), spread = Math.max(...caps) / Math.min(...caps);
     const c = Math.abs(Math.log(tall / h)) * (tall > h ? 3 : 1) + 0.16 * Math.log(spread) + 0.03 * rows.length;
     if (c < cost) { cost = c; best = lines; }
@@ -61,18 +69,16 @@ export function setTitle(title: string, w: number, h: number): Line[] {
 }
 
 function drawLines(c: Ctx, lines: Line[], x: number, y: number, h: number, colour: string): void {
-  const gap = h * 0.045, tall = lines.reduce((s, l) => s + l.cap, 0) + gap * (lines.length - 1);
+  const { base, tall } = stack(lines, h * 0.045);
   const k = Math.min(1, h / tall); // too tall even at its narrowest: set smaller, flush left
   c.fillStyle = colour;
   c.textAlign = "left";
   c.textBaseline = "alphabetic";
-  let at = y + (h - tall * k) / 2;
-  for (const l of lines) {
-    at += l.cap * k;
+  const top = y + (h - tall * k) / 2;
+  lines.forEach((l, i) => {
     c.font = `${l.font}${l.size * k}px ${FACE}`;
-    c.fillText(l.text, x + l.left * k, at);
-    at += gap * k;
-  }
+    c.fillText(l.text, x + l.left * k, top + base[i] * k);
+  });
 }
 
 const small = (c: Ctx, text: string, x: number, y: number, cap: number, maxW: number, align: CanvasTextAlign): number => {

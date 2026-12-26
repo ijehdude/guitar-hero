@@ -35,6 +35,31 @@ test("imported songs keep the key the first version stored them under", () => {
   assert.equal(importId("My Band - Demo 3.wav"), "imp:my band demo 3 wav");
 });
 
+test("names in any script keep their own song", () => {
+  const files = ["Кино - Группа крови.mp3", "Земфира - Искала.mp3", "Кино - Звезда.mp3", "夜来香.mp3", "夜来香ライブ.mp3", "!!!.mp3", "???.mp3", "١٢.mp3"];
+  const { found, extra } = matchFiles(files, CATALOG);
+  assert.deepEqual(extra.map((s) => found.get(s.id)), files);
+  assert.deepEqual(extra.map((s) => s.title), files.map((f) => parseName(f).title));
+  assert.equal(importId("Ёлка.mp3"), importId("Ёлка.mp3".normalize("NFD")), "however the accents were written");
+  assert.equal(importId("Beyoncé - Déjà Vu.mp3"), "imp:beyonce de ja vu mp3", "Latin names keep the key they had");
+});
+
+test("the same name twice is one song, with its own sound", () => {
+  const { found, extra } = matchFiles(["My Band - Demo 3.wav", "my band, demo 3.wav"], CATALOG);
+  assert.equal(extra.length, 1);
+  assert.equal(extra[0].title, "Demo 3");
+  assert.equal(found.get(extra[0].id), "My Band - Demo 3.wav");
+});
+
+test("search reads every script", () => {
+  const s = { id: "x", title: "Группа Крови", artist: "Кино", group: "g", heat: 1, print: printFor("x") };
+  assert.ok(matches(s, "группа"));
+  assert.ok(!matches(s, "звезда"));
+  assert.ok(matches({ ...s, title: "夜来香" }, "来香"));
+  assert.ok(matches({ ...s, artist: "!!!" }, "!!"));
+  assert.ok(!matches(s, "!!"));
+});
+
 test("search ignores accents, case and order", () => {
   const s = { id: "x", title: "Déjà Vu", artist: "Beyoncé", group: "g", heat: 1, print: printFor("x") };
   assert.ok(matches(s, "beyonce deja"));
@@ -52,6 +77,22 @@ test("settings from the first version carry over", () => {
   assert.deepEqual(s.host, { baseUrl: "https://a.example", token: "t" });
   assert.deepEqual(s.bindings.frets, ["KeyQ", "KeyW", "KeyE", "KeyR", "KeyT"]);
   assert.equal(s.bindings.star, "KeyB");
+});
+
+test("the key for bending never takes a key that already has a job", () => {
+  for (const taken of [["ShiftLeft", "KeyS", "KeyD", "KeyF", "KeyG"], ["ShiftLeft", "ShiftRight", "KeyZ", "KeyX", "KeyC"]]) {
+    const b = parseSettings(JSON.stringify({ bindings: { frets: taken, strumDown: "KeyV", strumUp: "KeyB", overdrive: "KeyN", pause: "KeyM" } })).bindings;
+    assert.deepEqual(b.frets, taken);
+    assert.ok(b.whammy && ![...taken, "KeyV", "KeyB", "KeyN", "KeyM"].includes(b.whammy), b.whammy);
+  }
+  assert.equal(parseSettings(null).bindings.whammy, "ShiftLeft");
+});
+
+test("pause is never on a key that already has a job", () => {
+  const pause = (b: object) => parseSettings(JSON.stringify({ bindings: b })).bindings.pause;
+  assert.equal(pause({ pause: "KeyP" }), "KeyP");
+  assert.equal(pause({ pause: "KeyP", overdrive: "KeyP" }), "Escape");
+  assert.equal(pause({ pause: "KeyS" }), "Escape");
 });
 
 test("damaged settings fall back quietly", () => {

@@ -3,25 +3,34 @@ import { assert, game, onStage, open, ready } from "./kit.mjs";
 /** A guitar controller from the wall to the stage, with a second controller lying idle beside it. Simulated: the browser is handed a made-up one. */
 export default async function () {
   const t = await open(), { page } = t;
+  await page.evaluate(() => localStorage.setItem("fretstorm.settings.v1", JSON.stringify({ volume: 0.5 })));
+  await page.addInitScript(() => { const p = BaseAudioContext.prototype, real = p.createGain; window.gains = []; p.createGain = function () { const g = real.call(this); window.gains.push(g); return g; }; });
+  await page.reload();
+  await page.waitForSelector(".tile");
   await page.evaluate(() => {
     const pad = (index, id) => ({ index, id, connected: true, mapping: "standard", timestamp: 0, axes: [0, 0, index ? 0 : -1, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) });
     window.pads = [pad(0, "Xbox 360 Guitar Controller"), pad(1, "Wireless Controller")];
-    navigator.getGamepads = () => window.pads;
+    window.read = 0;
+    navigator.getGamepads = () => { window.read++; return window.pads; };
     window.hold = (i, on) => { window.pads[0].buttons[i].pressed = on; window.pads[0].timestamp = performance.now(); };
   });
-  const tap = async (i) => { await page.evaluate((b) => window.hold(b, true), i); await page.waitForTimeout(70); await page.evaluate((b) => window.hold(b, false), i); await page.waitForTimeout(120); };
+  // Browsers only tell how a controller is right now. A press shorter than a hiccup of the page is never seen, so hold on until it has been.
+  const set = async (i, on, ms) => { const n = await page.evaluate(([b, on]) => { window.hold(b, on); return window.read; }, [i, on]); await page.waitForTimeout(ms); await page.waitForFunction((n) => window.read > n + 2, n); };
+  const tap = async (i) => { await set(i, true, 70); await set(i, false, 120); };
   await page.locator(".tile").nth(2).focus();
   await tap(0); // green chooses
   await page.waitForSelector(".sheet");
   await tap(1); // red goes back
   await page.waitForSelector(".sheet", { state: "detached" });
   await tap(0);
+  await page.waitForSelector(".sheet");
   await ready(t);
   await page.evaluate(() => window.__fretstorm.change({ difficulty: "expert" }));
   await page.locator(".go").focus();
   await tap(0);
   await onStage(t);
   assert.equal(await game(page, (g) => g.show.style), "strum", "a guitar is strummed");
+  assert.ok(Math.abs(await page.evaluate(() => window.gains[0].gain.value) - 0.25) < 0.01, "as loud as it was set, though no key or button on the page was ever pressed");
 
   // One long press is one press, whatever the idle controller says.
   await page.evaluate(() => { window.seen = []; const j = window.__fretstorm.show.judge; for (const k of ["press", "release"]) { const f = j[k].bind(j); j[k] = (l, at) => { window.seen.push(`${k} ${l}`); f(l, at); }; } window.hold(3, true); });
@@ -60,5 +69,11 @@ export default async function () {
   await page.waitForSelector("dialog", { state: "detached" });
   await page.waitForTimeout(200);
   assert.deepEqual(await game(page, (g) => [g.show.info.paused, g.show.judge.held]), [false, 4], "playing again, with the finger where it is");
+  await tap(9); // start stops, and start goes on
+  await page.waitForSelector("dialog[open]");
+  await tap(9);
+  await page.waitForSelector("dialog", { state: "detached" });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await game(page, (g) => [g.show.info.paused, g.show.info.t < g.show.quietUntil]), [false, true], "and it runs up to the place, as it does from the keyboard");
   await t.close();
 }

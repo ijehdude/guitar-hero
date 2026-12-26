@@ -14,7 +14,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }`;
 const FLAME_FRAG = /* glsl */ `
-varying vec2 p; varying float age, power, seed, keep; varying vec3 c; uniform float time;
+varying vec2 p; varying float age, power, seed, keep; varying vec3 c; uniform float time, heat;
 float h(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 q) { vec2 i = floor(q), f = fract(q); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void main() {
@@ -26,8 +26,8 @@ void main() {
   float wide = mix(0.52, 0.06, pow(y, 0.75)) * (0.75 + 0.5 * f);
   float body = smoothstep(wide, wide * 0.35, abs(x)) * smoothstep(0.0, 0.08, y) * (1.0 - smoothstep(0.35 + 0.55 * f, 0.95, y));
   float core = smoothstep(wide * 0.55, 0.0, abs(x)) * (1.0 - smoothstep(0.1, 0.55, y));
-  vec3 o = c * body * 2.1 + mix(c, vec3(1.0, 0.94, 0.82), 0.75) * core * 2.1;
-  gl_FragColor = vec4(o * life, 1.0);
+  vec3 o = c * body * 1.5 + mix(c, vec3(1.0, 0.94, 0.82), 0.75) * core * 1.7;
+  gl_FragColor = vec4(o * life * heat, 1.0);
 }`;
 
 const SPARK_VERT = /* glsl */ `
@@ -58,6 +58,7 @@ export class Fire {
   private readonly spark: THREE.InstancedMesh;
   private readonly ring: THREE.InstancedMesh;
   private readonly lefty: boolean;
+  private readonly calm: boolean;
   private readonly colors = FRETS.map(color);
   private readonly ice = color(ICE);
   private nextFlame = LANES;
@@ -66,11 +67,12 @@ export class Fire {
   private sparkFrom = SPARKS;
   private sparkTo = 0;
 
-  constructor(lefty: boolean) {
+  constructor(lefty: boolean, calm: boolean) {
     this.lefty = lefty;
+    this.calm = calm;
     const make = (g: THREE.BufferGeometry, n: number, attrs: Record<string, number>, vertexShader: string, fragmentShader: string) => {
       for (const [k, size] of Object.entries(attrs)) g.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(n * size).fill(-99), size).setUsage(THREE.DynamicDrawUsage));
-      const m = new THREE.InstancedMesh(g, new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: { time: this.time }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }), n);
+      const m = new THREE.InstancedMesh(g, new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: { time: this.time, heat: { value: calm ? 0.1 : 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }), n);
       m.frustumCulled = false;
       const id = new THREE.Matrix4();
       for (let i = 0; i < n; i++) m.setMatrixAt(i, id);
@@ -86,9 +88,11 @@ export class Fire {
   /** `power` around 1 for an ordinary hit, more for perfect timing and star power. */
   burst(lane: number, power: number, star: boolean): void {
     const t = this.time.value, x = laneX(lane, this.lefty), c = star ? this.ice : this.colors[lane];
-    const i = this.nextFlame;
-    this.nextFlame = i + 1 >= FLAMES ? LANES : i + 1;
-    this.setFlame(i, x, t, power, 0, c);
+    if (!this.calm) {
+      const i = this.nextFlame;
+      this.nextFlame = i + 1 >= FLAMES ? LANES : i + 1;
+      this.setFlame(i, x, t, power, 0, c);
+    }
     const n = Math.round(9 * power * power + 5);
     const from = this.spark.geometry.attributes.from as THREE.InstancedBufferAttribute, vel = this.spark.geometry.attributes.vel as THREE.InstancedBufferAttribute, tint = this.spark.geometry.attributes.tint as THREE.InstancedBufferAttribute;
     for (let k = 0; k < n; k++) {
@@ -100,7 +104,7 @@ export class Fire {
       tint.setXYZ(j, c.r, c.g, c.b);
       this.sparkFrom = Math.min(this.sparkFrom, j); this.sparkTo = Math.max(this.sparkTo, j + 1);
     }
-    if (power > 1.05) {
+    if (power > 1.05 && !this.calm) {
       const r = this.nextRing;
       this.nextRing = (r + 1) % RINGS;
       this.ring.setMatrixAt(r, new THREE.Matrix4().makeTranslation(x, 0.05, 0));

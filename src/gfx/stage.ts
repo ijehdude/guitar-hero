@@ -6,9 +6,11 @@ import { hash } from "../library/catalog.ts";
 import { plates } from "../art/motifs.ts";
 import { BOARD_W, REACH, color, lightInk, laneX, LANES, type Frame, type Show, type StageOptions } from "./look.ts";
 import { framing, solve } from "./camera.ts";
+import { fretCount } from "../chart/types.ts";
 import { Neck } from "./neck.ts";
 import { Gems } from "./gems.ts";
 import { Fire } from "./fire.ts";
+import { Flare } from "./flare.ts";
 import { Venue } from "./venue.ts";
 import { Post } from "./post.ts";
 
@@ -32,6 +34,8 @@ export class Stage {
   private shake = 0;
   private nudge = 0;
   private clock = 0;
+  private beat = 0;
+  private readonly flare: Flare;
   private readonly pacer = new Pace();
   private maxRatio = 1;
   private sized = "";
@@ -41,6 +45,7 @@ export class Stage {
     this.canvas = canvas;
     this.opts = opts;
     this.touch = touch;
+    this.flare = new Flare(show.stride);
     const small = Math.min(screen.width, screen.height) < 600;
     this.rich = opts.quality === "high" || (opts.quality === "auto" && !small);
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: "high-performance", stencil: false });
@@ -64,10 +69,10 @@ export class Stage {
     this.scene.add(key, back);
 
     const speed = REACH / opts.travel;
-    this.neck = new Neck(show.map, art, inks, speed, opts.lefty);
-    this.gems = new Gems(show.chart.notes, show.state, speed, opts.lefty, opts.shapes);
-    this.fire = new Fire(opts.lefty);
-    this.venue = new Venue(art, inks, color(print.paper), seed, this.rich);
+    this.neck = new Neck(show.map, art, inks, speed, opts.lefty, opts.calm);
+    this.gems = new Gems(show.chart.notes, show.state, speed, opts.lefty, opts.shapes, opts.calm);
+    this.fire = new Fire(opts.lefty, opts.calm);
+    this.venue = new Venue(art, inks, color(print.paper), seed, this.rich, opts.calm, show.stride);
     this.scene.add(this.venue.group, this.neck.group, this.gems.group, this.fire.group);
     this.watch = new ResizeObserver(() => this.resize());
     this.watch.observe(canvas.parentElement ?? canvas);
@@ -134,21 +139,22 @@ export class Stage {
   }
 
   hit(frets: number, perfect: boolean, star: boolean): void {
-    const chord = (frets & (frets - 1)) !== 0;
+    const chord = (frets & (frets - 1)) !== 0, full = this.flare.next(this.beat, this.clock), three = fretCount(frets) > 2;
     for (let l = 0; l < LANES; l++) if (frets >> l & 1) {
-      this.neck.strike(l, perfect ? 1 : 0.7);
-      this.fire.burst(l, (perfect ? 1.1 : 0.88) * (star ? 1.25 : 1) * (chord ? 1.08 : 1), star);
+      this.neck.strike(l, this.opts.calm ? 0.2 : full ? (perfect ? 1 : 0.7) : 0.35);
+      this.fire.burst(l, full ? (perfect ? 1.1 : 0.88) * (star ? 1.25 : 1) * (chord ? 1.08 : 1) : (star ? 0.4 : 0.5) * (three ? 0.8 : 1), star);
     }
-    this.nudge = Math.max(this.nudge, chord ? 1 : 0.5);
+    if (!this.opts.calm) this.nudge = Math.max(this.nudge, chord ? 1 : 0.5);
     this.venue.hit = Math.max(this.venue.hit, chord ? 0.9 : 0.4);
   }
 
   miss(): void { if (this.opts.shake) this.shake = Math.min(1, this.shake + 0.35); }
-  starBurst(): void { this.post.wash = 0.55; this.post.punch = 5; this.nudge = 2.2; }
+  starBurst(): void { if (this.opts.calm) return; this.post.wash = 0.55; this.post.punch = 5; this.nudge = 2.2; }
 
   render(f: Frame): void {
     if (this.lost) return;
     this.clock += f.dt;
+    this.beat = f.beat;
     this.pace(f);
     const k = (r: number) => Math.exp(-f.dt * r);
     this.neck.update(f);
@@ -172,7 +178,10 @@ export class Stage {
 
   get quality(): { scale: number; size: string } { return { scale: this.pacer.scale, size: this.sized }; }
 
+  private gone = false;
   dispose(): void {
+    if (this.gone) return;
+    this.gone = true;
     this.watch.disconnect();
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
     this.canvas.removeEventListener("webglcontextrestored", this.onFound);

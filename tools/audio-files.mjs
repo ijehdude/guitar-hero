@@ -5,8 +5,11 @@ import path from "node:path";
 const TYPES = { ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac" };
 const typeOf = (name) => TYPES[path.extname(name).toLowerCase()];
 
+/** Links count too, if they lead to a file: not everybody wants two copies of their music. */
+const isFile = (dir, f) => { if (!f.isSymbolicLink()) return f.isFile(); try { return fs.statSync(path.join(dir, f.name)).isFile(); } catch { return false; } };
+
 export function listAudio(dir) {
-  try { return fs.readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith(".") && typeOf(f.name)).map((f) => f.name).sort(); }
+  try { return fs.readdirSync(dir, { withFileTypes: true }).filter((f) => !f.name.startsWith(".") && typeOf(f.name) && isFile(dir, f)).map((f) => f.name).sort(); }
   catch { return []; }
 }
 

@@ -22,6 +22,8 @@ export interface Frame {
   t: number;
   /** position on the beat grid */
   beat: number;
+  /** the pulse of the lights: 1 on a heavy beat, fading until the next */
+  kick: number;
   dt: number;
   /** loudness by register, 0..1 */
   low: number;
@@ -43,11 +45,14 @@ export interface StageOptions {
   lefty: boolean;
   shapes: boolean;
   shake: boolean;
+  /** nothing pulses or flashes */
+  calm: boolean;
   quality: "auto" | "high" | "low";
   travel: number;
 }
 
-export interface Show { map: SongMap; chart: Chart; state: Uint8Array }
+/** `stride`: beats between two pulses of the lights */
+export interface Show { map: SongMap; chart: Chart; state: Uint8Array; stride: number }
 
 export const color = (hex: string): THREE.Color => new THREE.Color(hex);
 

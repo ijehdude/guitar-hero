@@ -11,6 +11,7 @@ It comes with five original songs, which a synthesised band plays on your own de
 - **Star power:** hit every star note in a phrase to charge it. It fires by itself unless you turn that off.
 - **Practice:** repeat one part of a song, slowed down if you like.
 - **Sound late or early?** Settings, then Calibrate.
+- **Sensitive to flashing light?** Settings, then Calm lights. It starts switched on if your device asks for less movement.
 
 ## Your own music
 

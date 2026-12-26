@@ -27,13 +27,21 @@ const APP_URL = (process.env.APP_URL || "https://guitar-hero-fawn.vercel.app").r
 const ORIGINS = (process.env.ALLOW_ORIGIN || new URL(APP_URL).origin).split(",").map((s) => s.trim()).filter(Boolean);
 const CONFIG = path.join(DIR, ".host.json");
 
-const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG, "utf8")) || {}; } catch { return {}; } };
+/** This file holds the key to every paired phone, so a damaged one is never quietly replaced with a new one. */
+function readConfig() {
+  let text;
+  try { text = fs.readFileSync(CONFIG, "utf8"); } catch (e) { if (e.code === "ENOENT") return {}; throw e; }
+  try { return JSON.parse(text) || {}; } catch { throw new Error("the file is damaged. Repair it, or delete it and pair your phones again"); }
+}
+/** Written beside the old one and swapped in whole, so a full disk cannot leave half a file. */
 function saveConfig(patch) {
-  try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(CONFIG, JSON.stringify({ ...readConfig(), ...patch }, null, 2), { mode: 0o600 }); return true; }
-  catch (e) { console.log(`Could not write ${CONFIG}: ${e.message}`); return false; }
+  const next = `${CONFIG}.new`;
+  try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(next, JSON.stringify({ ...readConfig(), ...patch }, null, 2), { mode: 0o600 }); fs.renameSync(next, CONFIG); return true; }
+  catch (e) { console.log(`Could not write ${CONFIG}: ${e.message}`); try { fs.rmSync(next, { force: true }); } catch { /* it can stay */ } return false; }
 }
 
-const config = readConfig();
+let config;
+try { config = readConfig(); } catch (e) { console.log(`Could not read ${CONFIG}: ${e.message}`); process.exit(1); }
 const PUBLIC_URL = (process.env.PUBLIC_URL || config.publicUrl || "").replace(/\/+$/, "");
 
 if (process.argv[2] === "pair") {
@@ -70,8 +78,8 @@ function handle(req, res) {
   if (req.method === "OPTIONS") { res.statusCode = 204; return res.end(); }
   if (req.method !== "GET" && req.method !== "HEAD") return refuse(res, 405, "only GET");
 
-  const url = URL.parse(req.url ?? "/", "http://localhost");
-  if (!url) return refuse(res, 400, "bad address");
+  let url;
+  try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return refuse(res, 400, "bad address"); }
   const given = url.searchParams.get("token") || (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
   if (!given || !allowed(given)) return refuse(res, 403, "forbidden");
 
@@ -106,14 +114,14 @@ function lanAddress() {
 }
 
 function reachable(base) {
-  if (readConfig().lastUrl !== base) saveConfig({ lastUrl: base });
+  if (config.lastUrl !== base) saveConfig({ lastUrl: base });
   // The link is a key. Show it to a person at a terminal, but do not leave it lying in a log file.
   if (process.stdout.isTTY) void showPairing(base);
   else console.log("To pair a phone, run: npm run host:pair");
 }
 
 async function showPairing(base) {
-  const link = `${APP_URL}/#connect=${encodeURIComponent(base)}~${encodeURIComponent(readConfig().token ?? token)}`;
+  const link = `${APP_URL}/#connect=${encodeURIComponent(base)}~${encodeURIComponent(config.token ?? token)}`;
   console.log("\nScan this with your phone's camera, or open the link on it.\n");
   try { (await import("qrcode-terminal")).default.generate(link, { small: true }); } catch { /* the link alone will do */ }
   console.log(`\n${link}\n\nKeep it to yourself: whoever has this link can play your music.\n`);
@@ -121,15 +129,20 @@ async function showPairing(base) {
 
 function tunnel() {
   const cf = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${PORT}`], { stdio: ["ignore", "pipe", "pipe"] });
-  let found = false;
+  let found = false, missing = false;
   const look = (chunk) => { const m = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(String(chunk)); if (m && !found) { found = true; reachable(m[0]); } };
   cf.stdout.on("data", look);
   cf.stderr.on("data", look);
   cf.on("error", () => {
+    missing = true;
     console.log("cloudflared is not installed, so there is no secure address to give your phone.");
     console.log("Install it with: brew install cloudflared");
     console.log(`(Phones will not load music over plain http://${lanAddress()}:${PORT} from the secure site.)`);
   });
-  cf.on("exit", (code) => { if (found) { console.log(`The tunnel closed (${code}). Stopping, so it can be restarted.`); process.exit(1); } });
+  cf.on("exit", (code) => {
+    if (missing) return;
+    console.log(found ? `The tunnel closed (${code}). Stopping, so it can be restarted.` : `The tunnel could not be opened (${code}). Is this computer online? Stopping, so it can be tried again.`);
+    process.exit(1);
+  });
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { cf.kill(); process.exit(0); });
 }

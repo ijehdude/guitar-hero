@@ -9,7 +9,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { preview } from "vite";
 
-const here = import.meta.dirname, AT_ONCE = Number(process.env.AT_ONCE ?? 4);
+const here = import.meta.dirname, AT_ONCE = Number(process.env.AT_ONCE ?? 4), LIMIT = Number(process.env.LIMIT ?? 480); // seconds for one file
 if (process.argv[2] === "--one") {
   const { default: run } = await import(path.join(here, process.argv[3]));
   try { await run(); process.exit(0); } catch (e) { console.error(e.stack ?? e); process.exit(1); }
@@ -24,8 +24,9 @@ const one = (f) => new Promise((done) => {
   const t0 = Date.now(), p = spawn(process.execPath, [import.meta.filename, "--one", f], { stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
-  const timer = setTimeout(() => { out += "took too long"; p.kill("SIGKILL"); }, 120000);
-  p.on("exit", (code) => { clearTimeout(timer); if (code) failed++; console.log(`${code ? "✗" : "✓"} ${f.replace(".test.mjs", "")} ${((Date.now() - t0) / 1000).toFixed(1)}s${code ? "\n" + out.split("\n").slice(0, 14).join("\n") : ""}`); done(); });
+  let late = false;
+  const timer = setTimeout(() => { late = true; out = `took longer than ${LIMIT} s\n${out}`; p.kill("SIGTERM"); setTimeout(() => p.kill("SIGKILL"), 10000).unref(); }, LIMIT * 1000); // the first lets it close its browser
+  p.on("exit", (code) => { clearTimeout(timer); const bad = late || code !== 0; if (bad) failed++; console.log(`${bad ? "✗" : "✓"} ${f.replace(".test.mjs", "")} ${((Date.now() - t0) / 1000).toFixed(1)}s${bad ? "\n" + out.split("\n").slice(0, 14).join("\n") : ""}`); done(); });
 });
 await Promise.all(Array.from({ length: AT_ONCE }, async () => { for (let f = files.shift(); f; f = files.shift()) await one(f); }));
 await server?.close();

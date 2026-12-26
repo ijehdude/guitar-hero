@@ -1,15 +1,9 @@
 import { assert, game, onStage, open, openSong, press, ready } from "./kit.mjs";
 
-/** Played once, playable on a train. Also: panels, search and small windows. */
+/** Opened once, playable on a train. Also: panels, search and small windows. */
 export default async function () {
   const t = await open({ w: 820, h: 1180 }), { page, context } = t;
-  await page.waitForFunction(() => navigator.serviceWorker?.controller);
-  await page.reload(); // now through the offline helper
-  await openSong(t, /Signal Fires/);
-  await ready(t);
-  await press(t, "Watch it played");
-  await onStage(t);
-  await page.waitForTimeout(800);
+  await page.waitForFunction(() => navigator.serviceWorker?.controller); // the offline helper has packed its bags
   await context.setOffline(true);
   t.expect(/ERR_INTERNET_DISCONNECTED|Failed to load resource/);
   await page.reload();

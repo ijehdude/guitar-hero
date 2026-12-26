@@ -64,7 +64,7 @@ export class Tally {
     return STARS.length;
   }
   get accuracy(): number { const n = this.hits + this.misses; return n ? this.hits / n : 0; }
-  get fullCombo(): boolean { return this.misses === 0 && this.strays === 0 && this.hits === this.chart.notes.length; }
+  get fullCombo(): boolean { return this.hits > 0 && this.misses === 0 && this.strays === 0 && this.hits === this.chart.notes.length; }
 
   /** Returns what else happened, so the show can react. */
   hit(i: number, off: number): { perfect: boolean; phrase: boolean } {

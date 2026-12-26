@@ -3,7 +3,7 @@ import type { Song } from "../library/catalog.ts";
 import type { Loaded } from "../library/load.ts";
 import type { Chart, SongMap } from "../chart/types.ts";
 import { beatToTime, timeToBeat } from "../chart/types.ts";
-import { settings, onChange } from "../app/settings.ts";
+import { settings } from "../app/settings.ts";
 import { Player, type Tracks } from "../audio/player.ts";
 import { audio, unlock } from "../audio/context.ts";
 import { play as sfx, prepare } from "../audio/sfx.ts";
@@ -12,13 +12,13 @@ import { Tally } from "../game/tally.ts";
 import { Bot } from "../game/bot.ts";
 import { Input, guitarPad } from "../game/input.ts";
 import { Mood } from "../game/mood.ts";
-import { ASSIST, WINDOW } from "../game/rules.ts";
+import { ASSIST, RUN_UP, WINDOW } from "../game/rules.ts";
 import { Stage } from "../gfx/stage.ts";
 import { FRETS, LANES, type Frame } from "../gfx/look.ts";
 import { framing } from "../gfx/camera.ts";
 import { Hud } from "./hud.ts";
-import { h, isTouch } from "./dom.ts";
-import { onBack } from "./dialog.ts";
+import { h, isTouch, toast } from "./dom.ts";
+import { goBack, onBack } from "./dialog.ts";
 import { keyName } from "./sheet.ts";
 
 export type Mode = "show" | "watch" | "practice" | "lesson";
@@ -37,6 +37,9 @@ export interface PauseMenu { (show: Show, resume: () => void): void }
 
 const SCREEN = 0.02; // the picture reaches the eye about a frame after it is drawn
 const LATE = 0.02; // judge this far in the past, so an event still in the queue is not a miss
+
+/** The settings that are built into the stage. */
+const look = (): string => [settings.lefty, settings.shapes, settings.shake, settings.calm, settings.quality, settings.travel].join();
 
 export class Show {
   readonly el: HTMLElement;
@@ -61,6 +64,9 @@ export class Show {
   private paused = false;
   private pausedAt = 0;
   private quietUntil = -Infinity;
+  private replayed = -Infinity; // up to here the player has been before, and playing a note again is no mistake
+  private first = 0;
+  private sticks: AudioScheduledSourceNode[] = [];
   private last = 0;
   private raf = 0;
   private over = false;
@@ -73,7 +79,6 @@ export class Show {
   private readonly off = new AbortController();
   private offBack: (() => void) | null = null;
   private pads: HTMLElement[] = [];
-  private readonly offSettings: () => void;
   readonly done: Promise<Outcome>;
 
   constructor(gig: Gig, menu: PauseMenu) {
@@ -87,7 +92,8 @@ export class Show {
     this.shift = span?.audioFrom ?? 0;
     this.speed = span?.speed ?? 1;
     this.style = gig.mode === "watch" ? "tap" : guitarPad() ? "strum" : this.touch ? "tap" : settings.keys;
-    this.tally = new Tally(this.map, chart, { autoStar: settings.autoStar || this.touch, canFail: gig.mode === "show" && !settings.noFail });
+    const autoStar = settings.autoStar || this.touch || gig.mode === "watch";
+    this.tally = new Tally(this.map, chart, { autoStar, canFail: gig.mode === "show" && !settings.noFail });
     this.judge = new Judge(notes, this.style, WINDOW[chart.difficulty] * (settings.forgiving || gig.mode === "lesson" ? ASSIST : 1), {
       hit: (i, off) => this.onHit(i, off),
       miss: (i) => this.onMiss(i),
@@ -98,9 +104,9 @@ export class Show {
     this.player = new Player(span?.tracks ?? gig.loaded.tracks, 1, span?.speed ?? 1);
     this.hud = new Hud({
       title: gig.song.title, artist: gig.song.artist,
-      tag: { show: "", watch: "Demo", practice: `Practice at ${Math.round((span?.speed ?? 1) * 100)}%`, lesson: "Sound check" }[gig.mode],
+      tag: { show: settings.noFail ? "Never fail is on" : "", watch: "Demo", practice: `Practice at ${Math.round((span?.speed ?? 1) * 100)}%`, lesson: "Sound check" }[gig.mode],
       meter: gig.mode === "show" && !settings.noFail,
-      starHint: this.tally.wantsStar || settings.autoStar ? "" : guitarPad() ? "Star power ready" : `Star power ready: press ${keyName(settings.bindings.star).toLowerCase()}`,
+      starHint: autoStar ? "" : guitarPad() ? "Star power ready" : `Star power ready: press ${keyName(settings.bindings.star).toLowerCase()}`,
       pause: () => this.pause(), star: () => this.fireStar(),
     });
     this.el = h("div", { class: "show" + (this.touch ? " touch" : ""), "data-front": true }, h("div", { class: "stage" }), this.hud.el);
@@ -115,7 +121,8 @@ export class Show {
       press: (l, at) => { this.pads[l]?.classList.add("down"); if (this.live(at)) this.judge.press(l, this.heard(at)); else if (!this.bot) this.judge.held |= 1 << l; }, // fingers may settle during the run-up
       release: (l, at) => { this.pads[l]?.classList.remove("down"); if (!this.bot) this.judge.release(l, this.heard(at)); },
       strum: (at) => { if (this.live(at)) this.judge.strum(this.heard(at)); },
-      star: () => this.fireStar(), whammy: (v) => { this.bend = v; }, pause: () => this.pause(),
+      star: () => this.fireStar(), whammy: (v) => { this.bend = v; },
+      pause: () => { if (this.paused) goBack(); else this.pause(); }, // only a controller's Start gets here while paused
     });
     let settle!: (o: Outcome) => void;
     this.done = new Promise((r) => { settle = r; });
@@ -125,7 +132,6 @@ export class Show {
     audio().addEventListener("statechange", () => { if (audio().state !== "running" && !this.paused && !this.over) this.pause(); }, o);
     window.addEventListener("resize", () => this.measure(), o);
     this.catchBack();
-    this.offSettings = onChange(() => { this.stale = true; });
     this.begin();
   }
 
@@ -142,33 +148,37 @@ export class Show {
     void unlock();
     void this.wake();
     // The first note of a part may be played a hair before the beat the part starts on.
-    const start = this.from - 0.05, first = Math.max(this.from, this.gig.chart.notes.find((n) => n.t >= start)?.t ?? this.from);
-    const run = this.gig.span ? this.from - this.shift : -Math.max(1.2, 3 - (first - this.from));
+    const start = this.from - 0.05, first = (this.first = Math.max(this.from, this.gig.chart.notes.find((n) => n.t >= start)?.t ?? this.from));
+    // The opening part has no song before it, so its run-up is silence and the sticks.
+    const run = this.gig.span ? this.from - RUN_UP * this.speed : -Math.max(1.2, 3 - (first - this.from));
     this.judge.skipTo(start);
     this.bot?.skipTo(start);
     // Song time inside the player starts at the first sample it was given.
-    this.player.play(this.gig.span ? 0 : run, 0.25, this.gig.span ? 0.4 : 0);
-    if (first - this.from < 2.6) this.countIn(first);
+    this.player.play(run - this.shift, 0.25, this.shift > 0 ? 0.4 : 0);
+    this.countIn();
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
   }
 
-  /** Four clicks of the sticks, so the first note is never a surprise. */
-  private countIn(first: number): void {
-    const bar = Math.floor(timeToBeat(this.map.beats, first) / 4 + 0.001) * 4;
+  /** Four clicks of the sticks, so that a first note that comes early is never a surprise. */
+  private countIn(): void {
+    if (this.first - this.from >= 2.6) return;
+    const bar = Math.floor(timeToBeat(this.map.beats, this.first) / 4 + 0.001) * 4;
     for (let k = 4; k >= 1; k--) {
       const t = beatToTime(this.map.beats, bar - k), at = this.player.when(t - this.shift);
-      if (at > audio().currentTime + 0.05) sfx("stick", k === 4 ? 0.6 : 0.45, at);
+      const s = at > audio().currentTime + 0.05 ? sfx("stick", k === 4 ? 0.6 : 0.45, at) : null;
+      if (s) this.sticks.push(s);
     }
   }
+  private dropSticks(): void { for (const s of this.sticks) s.stop(); this.sticks = []; }
 
   private readonly frame = (now: number): void => {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     this.player.update(now);
+    this.input.poll(now, dt); // a controller may pause or resume here, so the time is asked for afterwards
     const t = this.paused ? this.pausedAt : this.heard(now);
-    this.input.poll(now, dt);
     if (!this.paused && !this.over) this.step(t, dt);
     this.draw(t + (this.paused ? 0 : (SCREEN + settings.videoMs / 1000) * this.speed), dt);
   };
@@ -199,9 +209,9 @@ export class Show {
   }
 
   private draw(t: number, dt: number): void {
-    const { judge, tally } = this, m = this.mood.at(t), holding = judge.holding;
+    const { judge, tally } = this, m = this.mood.at(t), holding = judge.holding, beat = timeToBeat(this.map.beats, t);
     const f: Frame = {
-      t, beat: timeToBeat(this.map.beats, t), dt: this.paused ? 0 : dt, ...m,
+      t, beat, kick: settings.calm ? 0 : this.mood.kick(beat), dt: this.paused ? 0 : dt, ...m,
       held: judge.held, starOn: tally.starOn, star: tally.star, streakMult: tally.streakMult,
       rock: this.gig.mode === "show" ? tally.rock : 0.75, whammy: holding >= 0 ? this.bend : 0,
       holding: holding >= 0 ? this.gig.chart.notes[holding].frets : 0, paused: this.paused,
@@ -229,7 +239,7 @@ export class Show {
     this.player.setGuitar(false);
   }
   private onStray(t: number, lane: number): void {
-    if (this.gig.mode === "lesson") return;
+    if (this.gig.mode === "lesson" || t < this.replayed) return;
     if (this.tally.stray(t, lane)) this.stage.miss();
     if (lane < 0) { sfx("clank", 0.3, 0, 0.94 + Math.random() * 0.12); this.silent = Math.max(0.001, t); this.player.setGuitar(false); }
   }
@@ -249,6 +259,7 @@ export class Show {
     this.input.letGo();
     this.input.enabled = false;
     this.player.pause();
+    this.dropSticks();
     this.paused = true;
     this.el.classList.add("paused");
     this.menu(this, () => this.resume());
@@ -259,12 +270,24 @@ export class Show {
     void unlock();
     void this.wake();
     this.catchBack();
-    if (this.stale) this.restage();
+    if (this.look !== look()) {
+      try { this.restage(); }
+      catch (e) { // the song cannot go on without one, and there must be a way out
+        console.error(e);
+        cancelAnimationFrame(this.raf);
+        toast("The stage did not come back. Start the song again, or reload the page.", 8000);
+        this.leave();
+        return;
+      }
+    }
     // Run up to the place you left, with the notes you had not reached yet.
     // Pausing again on the way there does not move the place: the notes before it are already settled.
-    this.quietUntil = Math.max(this.quietUntil, this.pausedAt - 0.02);
-    const back = Math.max(this.from - (this.gig.span ? 0 : 1), this.quietUntil - 1.98);
-    this.player.play(back - this.shift, 0.2, 0.35);
+    // A note just behind it may still be open, though, and then its time comes again.
+    this.quietUntil = Math.max(this.quietUntil, Math.min(this.pausedAt - 0.02, this.judge.rewind() - 0.01));
+    this.replayed = Math.max(this.replayed, this.pausedAt + this.judge.window); // a note may have been played that much early
+    const two = 1.98 * this.speed, back = Math.max(this.shift > 0 ? this.shift : -two, this.quietUntil - two); // not further than there is sound
+    this.player.play(back - this.shift, 0.2, back > 0 ? 0.35 : 0);
+    this.countIn();
     this.paused = false;
     this.last = performance.now();
     this.input.enabled = true;
@@ -291,19 +314,20 @@ export class Show {
 
   // --- the stage -------------------------------------------------------------
 
-  private stale = false;
+  private look = "";
   private mountStage(): Stage {
+    this.look = look();
+    this.el.classList.toggle("calm", settings.calm);
     this.canvas = h("canvas");
     this.el.querySelector(".stage")!.replaceChildren(this.canvas);
-    const st = new Stage(this.canvas, this.gig.song.print, this.gig.song.id, { map: this.map, chart: this.gig.chart, state: this.judge.state }, {
-      lefty: settings.lefty, shapes: settings.shapes, shake: settings.shake, quality: settings.quality, travel: settings.travel / Math.sqrt(this.gig.span?.speed ?? 1),
+    const st = new Stage(this.canvas, this.gig.song.print, this.gig.song.id, { map: this.map, chart: this.gig.chart, state: this.judge.state, stride: this.mood.stride }, {
+      lefty: settings.lefty, shapes: settings.shapes, shake: settings.shake, calm: settings.calm, quality: settings.quality, travel: settings.travel / Math.sqrt(this.gig.span?.speed ?? 1),
     }, this.touch);
     this.stage = st;
     this.measure();
     return st;
   }
   private restage(): void {
-    this.stale = false;
     this.stage.dispose();
     this.mountStage();
     this.hud.el.querySelector(".pads")?.classList.toggle("lefty", settings.lefty);
@@ -339,9 +363,9 @@ export class Show {
     this.over = true;
     cancelAnimationFrame(this.raf);
     this.off.abort();
-    this.offSettings();
     this.offBack?.();
     this.input.dispose();
+    this.dropSticks();
     this.player.dispose();
     this.stage.dispose();
     void this.lock?.release().catch(() => {});

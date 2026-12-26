@@ -73,6 +73,10 @@ test("a slipped thumb is forgiven, mashing is not", () => {
   assert.equal(t.streak, 0, "an empty strum always breaks the streak");
 });
 
+test("a song without notes is not a perfect game", () => {
+  assert.equal(new Tally(song(60), chartOf(0), { autoStar: true, canFail: true }).fullCombo, false);
+});
+
 test("the crowd leaves if you stop playing, unless failing is off", () => {
   for (const canFail of [true, false]) {
     const t = new Tally(song(60), chartOf(80), { autoStar: false, canFail });
@@ -92,6 +96,18 @@ test("the crowd gives you a moment to find your feet", () => {
 });
 
 for (const s of ORIGINALS) for (const style of ["tap", "strum"] as Style[]) {
+  test(`${s.title}: small errors of timing cost nothing (${style})`, () => {
+    const map = scoreToMap(s);
+    let seed = 11;
+    const hand = () => (((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1) * 0.015;
+    for (const d of DIFFICULTIES) {
+      const c = arrange(map, d), wrong: string[] = [];
+      const j = new Judge(c.notes, style, WINDOW[d], { hit() {}, miss: (i) => wrong.push(`missed ${i}`), stray: (x) => wrong.push(`stray at ${x.toFixed(2)}`), holdEnd() {} });
+      const bot = new Bot(c.notes, style, hand);
+      for (let now = -1; now < map.duration; now += 1 / 120) { bot.play(j, now); j.advance(now - 0.02); }
+      assert.deepEqual(wrong, [], d);
+    }
+  });
   test(`${s.title}: a perfect player clears every chart (${style})`, () => {
     const map = scoreToMap(s);
     for (const d of DIFFICULTIES) {

@@ -4,7 +4,7 @@ import { panel, type Panel } from "./dialog.ts";
 import { keyName } from "./sheet.ts";
 import { BINDINGS, change, settings, type Bindings, type Settings } from "../app/settings.ts";
 import { pair, type Library } from "../library/library.ts";
-import { audio, setVolume, unlock } from "../audio/context.ts";
+import { audio, unlock } from "../audio/context.ts";
 import { play as sfx } from "../audio/sfx.ts";
 import type { SongMap } from "../chart/types.ts";
 import { FRETS } from "../gfx/frets.ts";
@@ -38,7 +38,7 @@ const part = (title: string, ...kids: (Node | string | null | false)[]) => h("se
 // --- settings ----------------------------------------------------------------
 
 export function openSettings(onClose?: () => void, playing = false): Panel {
-  const touch = isTouch();
+  const touch = isTouch(), keys = !touch && !playing ? keysPart() : null;
   const speed = (v: number) => (v < 0.8 ? "Very fast" : v < 1 ? "Fast" : v < 1.3 ? "Normal" : v < 1.7 ? "Slow" : "Very slow");
   const p = panel("Settings", [
     part("Playing",
@@ -49,49 +49,59 @@ export function openSettings(onClose?: () => void, playing = false): Panel {
       !touch && !playing && toggle("autoStar", "Star power by itself", "Off: you choose the moment."),
       toggle("lefty", "Left-handed neck")),
     part("Sound",
-      slide({ label: "Volume", min: 0, max: 1, step: 0.01, value: settings.volume, show: (v) => `${Math.round(v * 100)}%`, set: (v) => { change({ volume: v }); setVolume(v); }, done: () => sfx("pick", 0.4) }),
+      slide({ label: "Volume", min: 0, max: 1, step: 0.01, value: settings.volume, show: (v) => `${Math.round(v * 100)}%`, set: (v) => change({ volume: v }), done: () => sfx("pick", 0.4) }),
       slide({ label: "Tap sound", min: 0, max: 1, step: 0.05, value: settings.hitSound, show: (v) => (v ? `${Math.round(v * 100)}%` : "Off"), set: (v) => change({ hitSound: v }), done: () => sfx("tap", settings.hitSound) }),
       h("div", { class: "set" }, h("span", null, h("b", null, "Timing"), h("small", null, "For wireless headphones and slow screens.")), h("button", { type: "button", class: "quiet", onclick: () => openTiming() }, "Calibrate"))),
     part("Picture",
       toggle("shapes", "Shapes on the notes", "A different mark for every fret, so colour is never the only clue."),
+      toggle("calm", "Calm lights", "The stage glows steadily. Nothing pulses or flashes."),
       toggle("shake", "Camera shake"),
       touch && "vibrate" in navigator && toggle("haptics", "Vibrate on hits"),
       choice("Detail", settings.quality, [["auto", "Automatic"], ["high", "High"], ["low", "Light"]], (v) => change({ quality: v }))),
-    !touch && !playing ? keysPart() : "",
-  ], { onClose });
+    keys?.el ?? "",
+  ], { onClose: () => { keys?.stop(); onClose?.(); } });
   return p;
 }
 
-function keysPart(): HTMLElement {
+/** Choose a key for everything. `stop` gives up waiting for one. */
+function keysPart(): { el: HTMLElement; stop(): void } {
   const names: [string, (b: Bindings) => string, (b: Bindings, c: string) => void, string?][] = [
     ...(["Green", "Red", "Yellow", "Blue", "Orange"].map((n, i) => [n, (b: Bindings) => b.frets[i], (b: Bindings, c: string) => { b.frets[i] = c; }, FRETS[i]] as [string, (b: Bindings) => string, (b: Bindings, c: string) => void, string])),
     ["Strum down", (b) => b.strumDown, (b, c) => { b.strumDown = c; }], ["Strum up", (b) => b.strumUp, (b, c) => { b.strumUp = c; }],
-    ["Star power", (b) => b.star, (b, c) => { b.star = c; }], ["Bend", (b) => b.whammy, (b, c) => { b.whammy = c; }],
+    ["Star power", (b) => b.star, (b, c) => { b.star = c; }], ["Bend", (b) => b.whammy, (b, c) => { b.whammy = c; }], ["Pause", (b) => b.pause, (b, c) => { b.pause = c; }],
   ];
-  const grid = h("div", { class: "keys" });
-  const draw = () => grid.replaceChildren(...names.map(([name, get, put, colour]) => {
-    const cap = h("button", { type: "button", class: "cap", "aria-label": `${name}: ${keyName(get(settings.bindings))}. Press to change`, onclick: () => {
-      cap.textContent = "Press a key";
-      cap.classList.add("wait");
-      const take = (e: KeyboardEvent) => {
-        e.preventDefault(); e.stopImmediatePropagation();
-        window.removeEventListener("keydown", take, true);
-        if (e.code !== "Escape") {
-          const b: Bindings = { ...settings.bindings, frets: [...settings.bindings.frets] }, old = get(b);
-          for (const [, g2, p2] of names) if (g2(b) === e.code) p2(b, old); // swap, so no key is lost
-          put(b, e.code);
-          change({ bindings: b });
-          sfx("tick", 0.6);
-        }
-        draw();
-      };
-      window.addEventListener("keydown", take, true);
-      cap.addEventListener("blur", () => { window.removeEventListener("keydown", take, true); if (cap.isConnected && cap.classList.contains("wait")) draw(); }, { once: true });
-    } }, keyName(get(settings.bindings)));
-    return h("div", { class: "key" }, colour && h("i", { style: { background: colour } }), h("span", null, name), cap);
+  let off: AbortController | null = null; // one waits at a time
+  const caps = names.map(() => h("button", { type: "button", class: "cap" }));
+  const draw = () => caps.forEach((cap, i) => { const k = keyName(names[i][1](settings.bindings)); cap.textContent = k; cap.classList.remove("wait"); cap.setAttribute("aria-label", `${names[i][0]}: ${k}. Press to change`); });
+  const stop = () => { off?.abort(); off = null; draw(); };
+  names.forEach(([name, get, put], i) => caps[i].addEventListener("click", () => {
+    stop();
+    const cap = caps[i], o = { signal: (off = new AbortController()).signal, capture: true };
+    cap.focus(); // Safari does not do that for a click
+    cap.textContent = "Press a key";
+    cap.setAttribute("aria-label", `${name}: press a key`);
+    cap.classList.add("wait");
+    cap.addEventListener("blur", stop, o);
+    window.addEventListener("keydown", (e) => {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.repeat || !e.code) return;
+      if (/^(Meta|OS|CapsLock|ContextMenu|Fn)/.test(e.code)) { toast("Your computer keeps that key for itself. Pick another."); return; }
+      const other = names.find(([n, key]) => n !== name && key(settings.bindings) === e.code);
+      if (other && name === "Pause") { toast(`${other[0]} is on that key. Pick another.`); return; } // a swap could hand out Escape
+      if (e.code !== "Escape" || name === "Pause") {
+        const b: Bindings = { ...settings.bindings, frets: [...settings.bindings.frets] }, old = get(b);
+        other?.[2](b, old); // swap, so no key is lost
+        put(b, e.code);
+        change({ bindings: b });
+        sfx("tick", 0.6);
+      }
+      stop();
+    }, o);
   }));
   draw();
-  return part("Keys", grid, h("div", { class: "row" }, h("button", { type: "button", class: "tiny", onclick: () => { change({ bindings: { ...BINDINGS, frets: [...BINDINGS.frets] } }); draw(); } }, "Back to the usual keys")));
+  const el = part("Keys", h("div", { class: "keys" }, names.map(([name, , , colour], i) => h("div", { class: "key" }, colour && h("i", { style: { background: colour } }), h("span", null, name), caps[i]))),
+    h("div", { class: "row" }, h("button", { type: "button", class: "tiny", onclick: () => { change({ bindings: { ...BINDINGS, frets: [...BINDINGS.frets] } }); stop(); } }, "Back to the usual keys")));
+  return { el, stop };
 }
 
 // --- timing ------------------------------------------------------------------
@@ -101,8 +111,8 @@ export function openTiming(onClose?: () => void): Panel {
   let start = 0, timer = 0, raf = 0, next = 0;
   const taps: number[] = [];
   const ball = h("i"), lane = h("div", { class: "metro", "aria-hidden": "true" }, h("b"), ball);
-  const say = h("p", { class: "lead" }, "Tap the button, or any key, on every click. Close your eyes if it helps.");
-  const pad = h("button", { type: "button", class: "tap-pad" }, "Tap");
+  const say = h("p", { class: "lead" }, `Tap the button${isTouch() ? "" : ", or any key,"} on every click. Close your eyes if it helps.`);
+  const pad = h("button", { type: "button", class: "tap-pad", "data-first": true }, "Tap");
   const delay = slide({ label: "Sound arrives late by", min: -150, max: 400, step: 1, value: settings.audioMs, show: (v) => `${Math.round(v)} ms`, set: (v) => change({ audioMs: v }), note: "Bluetooth headphones are often 100 to 250 ms late." });
   const picture = slide({ label: "Picture arrives late by", min: -100, max: 200, step: 1, value: settings.videoMs, show: (v) => `${Math.round(v)} ms`, set: (v) => change({ videoMs: v }), note: "Move this until the ball lands exactly on the click." });
 
@@ -119,6 +129,7 @@ export function openTiming(onClose?: () => void): Panel {
     say.textContent = `Set to ${Math.round(mid)} ms. Now check that the ball lands on the click.`;
   };
   pad.addEventListener("pointerdown", (e) => { e.preventDefault(); tap(e.timeStamp); });
+  pad.addEventListener("click", (e) => { if (e.detail === 0) tap(e.timeStamp); }); // a controller, or a screen reader
   const key = (e: KeyboardEvent) => { if (e.repeat || e.code === "Escape" || e.code === "Tab" || e.target instanceof HTMLInputElement || (e.target as HTMLElement).closest?.("header")) return; e.preventDefault(); tap(e.timeStamp); };
 
   const clicks = () => { while (next < c.currentTime + 0.5) { const n = Math.round((next - start) / beat); sfx("stick", n % 4 === 0 ? 0.6 : 0.4, next, n % 4 === 0 ? 1.12 : 1); next += beat; } };
@@ -138,12 +149,14 @@ export function openTiming(onClose?: () => void): Panel {
 
 export function openConnect(lib: Library): Panel {
   const box = h("div", { class: "connect" });
+  const link = h("input", { type: "text", placeholder: "Paste the pairing link", "aria-label": "Pairing link", autocomplete: "off", spellcheck: false });
+  const wrong = h("p", { class: "problem", role: "alert" });
+  link.addEventListener("input", () => { wrong.textContent = ""; });
   const draw = () => {
-    const link = h("input", { type: "text", placeholder: "Paste the pairing link", "aria-label": "Pairing link", autocomplete: "off", spellcheck: false });
-    const form = h("form", { class: "row", onsubmit: (e: Event) => { e.preventDefault(); if (pair(link.value)) { void lib.connect(); } else toast("That does not look like a pairing link."); } }, link, h("button", { type: "submit", class: "solid" }, "Pair"));
+    const form = h("form", { class: "row", onsubmit: (e: Event) => { e.preventDefault(); if (pair(link.value)) void lib.connect(); else { wrong.textContent = "That does not look like a pairing link. Copy all of it, from https to the end."; link.focus(); } } }, link, h("button", { type: "submit", class: "solid" }, "Pair"), wrong);
     const steps = h("ol", null,
       h("li", null, "On the computer that has your music, open the game's folder and run ", h("code", null, "npm run host"), "."),
-      h("li", null, "Scan the code it shows with this phone's camera, or paste the link here."),
+      h("li", null, isTouch() ? "Scan the code it shows with this device's camera, or paste the link here." : "Paste the link it shows here."),
       h("li", null, "Your songs appear on the wall. Each one is kept on this device after the first play."));
     const say: Record<typeof lib.host, (Node | string)[]> = {
       none: [h("p", { class: "lead" }, "Play the music on your computer from this device. It streams straight across and is never uploaded."), steps, form],
@@ -173,11 +186,13 @@ export function openPractice(map: SongMap, start: Drill | null, go: (d: Drill) =
   const draw = () => { buttons.forEach((x, i) => { x.classList.toggle("on", i >= a && i <= b); x.setAttribute("aria-pressed", String(i >= a && i <= b)); }); what.textContent = a === b ? secs[a].name : `${secs[a].name} to ${secs[b].name}`; };
   draw();
   const p = panel("Practice", [
-    h("p", null, "Pick a part. Press a later one as well to play everything between them."),
-    h("div", { class: "chunks" }, buttons), what,
+    h("p", { class: "how-to" }, "Pick a part. Press a later one as well to play everything between them."),
+    h("div", { class: "chunks" }, buttons),
     choice("Speed", speed, [[0.5, "50%"], [0.65, "65%"], [0.75, "75%"], [0.85, "85%"], [1, "Full"]], (v) => { speed = v; }),
-    h("div", { class: "row" }, h("button", { type: "button", class: "solid", onclick: () => { going = true; p.close(); go({ from: secs[a].from, to: secs[b].to, speed }); } }, "Start")),
-  ], { wide: true, onClose: () => { if (!going) onClose?.(); } });
+  ], {
+    wide: true, onClose: () => { if (!going) onClose?.(); },
+    foot: h("div", { class: "picked" }, what, h("button", { type: "button", class: "go small", "data-first": true, onclick: () => { going = true; p.close(); go({ from: secs[a].from, to: secs[b].to, speed }); } }, "Start")),
+  });
   return p;
 }
 
@@ -185,7 +200,7 @@ type Next = "again" | "faster" | "slower" | "done";
 /** Between tries in practice. */
 export function openDrillDone(text: string, speed: number, act: (what: Next) => void): Panel {
   let chose = false;
-  const b = (label: string, what: Next, cls = "quiet") => h("button", { type: "button", class: cls, onclick: () => { chose = true; p.close(); act(what); } }, label);
+  const b = (label: string, what: Next, cls = "quiet") => h("button", { type: "button", class: cls, "data-first": what === "again", onclick: () => { chose = true; p.close(); act(what); } }, label);
   const p = panel(text, [h("div", { class: "row" }, b("Again", "again", "solid"), speed < 1 && b("Faster", "faster"), speed > 0.5 && b("Slower", "slower"), b("Done", "done"))], { onClose: () => { if (!chose) act("done"); } });
   return p;
 }
@@ -194,9 +209,9 @@ export function openDrillDone(text: string, speed: number, act: (what: Next) => 
 
 export function openPause(title: string, acts: { resume(): void; restart(): void; practice?: () => void; leave(): void }): Panel {
   let chose = false;
-  const b = (label: string, f: () => void, cls = "quiet") => h("button", { type: "button", class: cls, onclick: () => { chose = true; p.close(); f(); } }, label);
+  const b = (label: string, f: () => void, cls = "quiet") => h("button", { type: "button", class: cls, "data-first": f === acts.resume, onclick: () => { chose = true; p.close(); f(); } }, label);
   const p = panel("Paused", [
-    h("p", { class: "lead" }, title),
+    h("p", { class: "lead cut" }, title),
     h("div", { class: "stackup" }, b("Keep playing", acts.resume, "go small"), b("Start over", acts.restart), ...(acts.practice ? [b("Practice this part", acts.practice)] : []),
       h("button", { type: "button", class: "quiet", onclick: () => openSettings(undefined, true) }, "Settings"), b("Leave the stage", acts.leave)),
   ], { className: "pause-panel", onClose: () => { if (!chose) acts.resume(); } });

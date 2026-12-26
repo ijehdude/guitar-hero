@@ -4,11 +4,12 @@ import { goBack } from "./dialog.ts";
 const FOCUS = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex="0"]';
 
 export function move(dx: number, dy: number): boolean {
-  const root = document.querySelector<HTMLElement>("dialog[open]") ?? document.querySelector<HTMLElement>("[data-front]") ?? document.body;
+  if (document.querySelector(".curtain")) return false;
+  const root = [...document.querySelectorAll<HTMLElement>("dialog[open]")].at(-1) ?? document.querySelector<HTMLElement>("[data-front]") ?? document.body;
   const from = document.activeElement instanceof HTMLElement && root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : null;
   const all = [...root.querySelectorAll<HTMLElement>(FOCUS)].filter((e) => e !== from && e.offsetParent !== null && !e.closest("[inert]"));
   if (!all.length) return false;
-  if (!from) { (root.querySelector<HTMLElement>("[data-first]") ?? all[0]).focus(); return true; }
+  if (!from) { (root.querySelector<HTMLElement>("[data-first]") ?? all.find((e) => e.closest(".panel-body")) ?? all[0]).focus(); return true; }
   const a = from.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2;
   let best: HTMLElement | null = null, cost = Infinity;
   for (const e of all) {

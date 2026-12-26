@@ -5,16 +5,15 @@ import { rng } from "../dsp/util.ts";
 
 const WALL_VERT = /* glsl */ `varying vec2 v; void main() { v = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const WALL_FRAG = /* glsl */ `
-varying vec2 v; uniform sampler2D art; uniform vec3 inkA, inkB, paper, ice; uniform float wide, time, beat, low, mid, energy, star, scene, hit;
+varying vec2 v; uniform sampler2D art; uniform vec3 inkA, inkB, paper, ice; uniform float wide, time, beat, kick, low, mid, energy, star, scene, hit;
 float rnd(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
 mat2 rot(float a) { float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
 void main() {
   // LEDs: everything is sampled on a coarse grid of lamps
   vec2 res = vec2(floor(64.0 * wide), 64.0), cell = floor(v * res), lamp = fract(v * res) - 0.5;
   vec2 p = (cell + 0.5) / res - 0.5; p.x *= wide;
-  float ph = fract(beat), kick = exp(-ph * 5.0) * (0.3 + 0.7 * low);
   float s = mod(scene, 4.0);
-  vec2 q = p;
+  vec2 q = p * (1.0 - 0.035 * hit); // your notes push the picture, they do not light it: ten flashes a second would be too many
   if (s < 1.0) q *= 0.98 - 0.10 * kick;                                   // the poster, breathing
   else if (s < 2.0) { q *= rot(time * 0.12); q = abs(q); q = q * (1.0 - 0.12 * kick) - 0.12; } // folded into a mandala
   else if (s < 3.0) { q.x = mod(q.x + time * 0.08 + 0.5, 1.0) - 0.5; q.y *= 1.0 - 0.06 * kick; } // a frieze sliding past
@@ -30,7 +29,7 @@ void main() {
   float bar = 0.03 + 0.26 * bounce * mix(low, mid, abs(v.x - 0.5) * 2.0) * (0.35 + 0.65 * energy);
   c += mix(inkB, inkA, v.x) * step(v.y, bar) * step(0.5, mod(cell.x, 3.0)) * 0.4;
   c = mix(c, ice * (a.r * 0.7 + a.g + 0.1), star * 0.7);
-  c *= level * (1.0 + 0.5 * hit);
+  c *= level;
   float crowded = max(fwidth(v.x * res.x), fwidth(v.y * res.y));
   float dot = mix(smoothstep(0.52, 0.2, length(lamp)), 0.42, smoothstep(0.28, 0.6, crowded));
   float edge = smoothstep(0.0, 0.02, v.x) * smoothstep(1.0, 0.98, v.x) * smoothstep(0.0, 0.03, v.y) * smoothstep(1.0, 0.97, v.y);
@@ -131,16 +130,21 @@ export class Venue {
   private readonly ice = color(ICE);
   private look = 0;
   private lookBar = -1;
+  private readonly calm: boolean;
+  private readonly stride: number;
   hit = 0;
 
-  constructor(art: THREE.Texture, inks: [THREE.Color, THREE.Color], paper: THREE.Color, seed: number, rich: boolean) {
+  /** `stride`: beats between two pulses of the lights */
+  constructor(art: THREE.Texture, inks: [THREE.Color, THREE.Color], paper: THREE.Color, seed: number, rich: boolean, calm: boolean, stride: number) {
     this.inks = inks;
+    this.calm = calm;
+    this.stride = stride;
     const r = rng(seed);
     this.seeds = Array.from({ length: BEAMS }, () => r());
 
     this.wall = new THREE.ShaderMaterial({
       vertexShader: WALL_VERT, fragmentShader: WALL_FRAG,
-      uniforms: { wide: { value: WIDE }, art: { value: art }, inkA: { value: inks[0] }, inkB: { value: inks[1] }, paper: { value: paper }, ice: { value: this.ice }, time: { value: 0 }, beat: { value: 0 }, low: { value: 0 }, mid: { value: 0 }, energy: { value: 0 }, star: { value: 0 }, scene: { value: 0 }, hit: { value: 0 } },
+      uniforms: { wide: { value: WIDE }, art: { value: art }, inkA: { value: inks[0] }, inkB: { value: inks[1] }, paper: { value: paper }, ice: { value: this.ice }, time: { value: 0 }, beat: { value: 0 }, kick: { value: 0 }, low: { value: 0 }, mid: { value: 0 }, energy: { value: 0 }, star: { value: 0 }, scene: { value: 0 }, hit: { value: 0 } },
     });
     this.screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.wall);
     this.screen.renderOrder = -20;
@@ -241,16 +245,17 @@ export class Venue {
 
   update(f: Frame, clock: number): void {
     const u = this.wall.uniforms, bar = Math.floor(f.beat / 4);
-    const phase = f.beat - Math.floor(f.beat), kick = Math.exp(-phase * 5) * (0.35 + 0.65 * f.low);
+    const kick = f.kick, slow = 1 - Math.exp(-f.dt * 4);
     this.hit *= Math.exp(-f.dt * 9);
-    u.time.value = clock; u.beat.value = f.beat; u.low.value = f.low; u.mid.value = f.mid; u.hit.value = this.hit;
+    u.time.value = clock; u.beat.value = f.beat; u.kick.value = kick; u.hit.value = this.calm ? 0 : this.hit;
+    u.low.value += (f.low - u.low.value) * slow; u.mid.value += (f.mid - u.mid.value) * slow; // every note would flicker otherwise
     u.energy.value += (f.energy - u.energy.value) * (1 - Math.exp(-f.dt * 2.5));
     u.star.value += ((f.starOn ? 1 : 0) - u.star.value) * (1 - Math.exp(-f.dt * 6));
     u.scene.value = Math.max(0, Math.floor(bar / 8));
     const e = u.energy.value as number, st = u.star.value as number;
 
     // Pick a new pattern for the rig every four bars.
-    if (Math.floor(bar / 4) !== this.lookBar) { this.lookBar = Math.floor(bar / 4); this.look = e < 0.35 ? this.lookBar & 1 : 2 + (this.lookBar & 3); }
+    if (Math.floor(bar / 4) !== this.lookBar) { this.lookBar = Math.floor(bar / 4); this.look = this.calm ? this.lookBar & 3 : e < 0.35 ? this.lookBar & 1 : 2 + (this.lookBar & 3); }
     const B = f.beat;
     for (let i = 0; i < BEAMS; i++) {
       const k = i - (BEAMS - 1) / 2, side = k / BEAMS * 2, s = this.seeds[i];
@@ -259,13 +264,13 @@ export class Venue {
         case 0: pan = -side * 0.5 + 0.12 * Math.sin(B * 0.196 + s * 6); tilt = 0.55; power = i % 3 === 0 ? 0.5 : 0.12; wide = 5; break; // a few slow washes
         case 1: pan = 0.35 * Math.sin(B * 0.2618 + i * 0.5); tilt = 0.4 + 0.2 * Math.cos(B * 0.196 + i * 0.4); power = 0.34; break;
         case 2: pan = side * 0.7 * Math.cos(B * 0.7854); tilt = 0.25; power = 0.5 + 0.7 * kick; break; // fan, opening and closing
-        case 3: pan = 0.55 * Math.sin(B * 0.7854 + k * 0.55); tilt = 0.3 + 0.25 * Math.sin(B * 0.3927 + k * 0.4); power = 0.75; swap = Math.floor(B / 2 + i) & 1; break; // wave
-        case 4: pan = (i % 2 ? 0.5 : -0.5) * Math.sin(B * 0.3927); tilt = 0.45; power = (Math.floor(B) & 1) === i % 2 ? 1.25 * Math.exp(-phase * 2.4) + 0.1 : 0.08; wide = 2.6; break; // chase
+        case 3: pan = 0.55 * Math.sin(B * 0.7854 + k * 0.55); tilt = 0.3 + 0.25 * Math.sin(B * 0.3927 + k * 0.4); power = 0.75; if (!this.calm) swap = Math.floor(B / 2 + i) & 1; break; // wave
+        case 4: pan = (i % 2 ? 0.5 : -0.5) * Math.sin(B * 0.3927); tilt = 0.45; power = (Math.floor(B / this.stride) & 1) === i % 2 ? 1.25 * kick ** 0.48 + 0.1 : 0.08; wide = 2.6; break; // chase
         case 5: pan = side * 1.05; tilt = 0.12 + 0.3 * Math.abs(Math.sin(B * 0.19635)); power = 0.3 + 1.2 * kick; wide = 2.2; break; // spread
       }
       power *= 0.34 + 0.95 * e;
       this.c.copy(this.inks[swap]).lerp(this.warm, i % 5 === 2 ? 0.55 : 0.08).lerp(this.ice, st * 0.85);
-      if (st > 0.3) power = Math.max(power, 0.55 + 0.7 * (((Math.floor(B * 2) % 3) + 3) % 3 === i % 3 ? 1 : 0.2));
+      if (st > 0.3) power = Math.max(power, 0.55 + 0.7 * (this.calm ? 0.4 : ((Math.floor(B / this.stride) % 3) + 3) % 3 === i % 3 ? 1 : 0.2));
       this.aim.set([pan, tilt, wide, 0], i * 4);
       this.tint.set([this.c.r * power * 0.55, this.c.g * power * 0.55, this.c.b * power * 0.55, s], i * 4);
       this.lamps.setColorAt(i, this.c.multiplyScalar(0.4 + 3.4 * power));

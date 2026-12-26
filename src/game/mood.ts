@@ -4,6 +4,9 @@ import type { SongMap } from "../chart/types.ts";
 export class Mood {
   private readonly map: SongMap;
   private readonly wide: Float32Array;
+  /** Beats between two pulses of the lights. More than three flashes a second can set off a seizure, so fast songs get every second beat. */
+  readonly stride: number;
+  private readonly punch: Float32Array;
 
   constructor(map: SongMap) {
     this.map = map;
@@ -17,6 +20,15 @@ export class Mood {
     const span = Math.max(hi - lo, 0.12);
     for (let i = 0; i < n; i++) w[i] = Math.max(0, Math.min(1, (w[i] - lo) / span));
     this.wide = w;
+    this.stride = Math.max(1, Math.ceil(map.bpm / 145));
+    // How hard the drum hits on each beat, settled in advance, so that a pulse only ever fades.
+    this.punch = Float32Array.from(map.beats, (t) => { let m = 0; for (let i = Math.max(0, Math.round((t - 0.02) * rate)); i <= (t + 0.08) * rate && i < n; i++) m = Math.max(m, low[i]); return m; });
+  }
+
+  /** 1 as a heavy beat lands, then falling away until the next one. */
+  kick(beat: number): number {
+    const at = Math.floor(beat / this.stride) * this.stride;
+    return Math.exp(-(beat - at) * 5) * (0.35 + 0.65 * (this.punch[at] ?? 0));
   }
 
   at(t: number): { low: number; mid: number; high: number; energy: number } {

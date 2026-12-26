@@ -31,7 +31,8 @@ const RULES: Record<Difficulty, Rules> = {
 
 export function arrange(song: SongMap, difficulty: Difficulty): Chart {
   const rules = RULES[difficulty];
-  const events = thin(song.events.filter((e) => e.t > 0.2 && e.t < song.duration - 0.2), song, rules);
+  // The first moments of a recording are often a click or a breath. A written part starts where it says.
+  const events = thin(song.events.filter((e) => (e.t > 0.2 || e.legato !== undefined) && e.t < song.duration - 0.2), song, rules);
   const lanes = assignLanes(events, song, rules.frets);
   const masks = addChords(events, lanes, rules);
   const phrases = starPhrases(song);

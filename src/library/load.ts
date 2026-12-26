@@ -12,23 +12,23 @@ import { run } from "../workers/run.ts";
 import type { BandJob } from "../workers/band.worker.ts";
 import type { Library } from "./library.ts";
 import type { Song } from "./catalog.ts";
-import { Shelf } from "./db.ts";
+import { maps } from "./maps.ts";
+import { arrange } from "../chart/arrange.ts";
 
 export interface Loaded { tracks: Tracks; map: SongMap }
 export type Step = (label: string, done: number) => void;
 
-const maps = new Shelf<{ v: number; size: number; map: SongMap }>("fretstorm-maps", "maps");
 const bandWorker = () => new Worker(new URL("../workers/band.worker.ts", import.meta.url), { type: "module" });
 const chartWorker = () => new Worker(new URL("../workers/chart.worker.ts", import.meta.url), { type: "module" });
 
 const recent = new Map<string, Loaded & { edit: number }>(); // the last song or two, for an instant replay
 
 export async function load(lib: Library, song: Song, step: Step, signal?: AbortSignal): Promise<Loaded> {
-  const kept = recent.get(song.id);
-  if (kept?.edit === lib.edit(song.id)) return kept;
+  const kept = recent.get(song.id), edit = lib.edit(song.id); // now: the file may be replaced while we read it
+  if (kept?.edit === edit) return kept;
   const got = song.original ? await loadHouse(song.id, step, signal) : await loadFile(lib, song, step, signal);
   recent.delete(song.id);
-  recent.set(song.id, { ...got, edit: lib.edit(song.id) });
+  recent.set(song.id, { ...got, edit });
   if (recent.size > 1) recent.delete(recent.keys().next().value!); // a song is a hundred megabytes unpacked
   return got;
 }
@@ -86,6 +86,7 @@ const cost = (l: string) => ({ left: 5, right: 5, lead: 4, keys: 3, drums: 2, ba
 
 async function loadFile(lib: Library, song: Song, step: Step, signal?: AbortSignal): Promise<Loaded> {
   step("Finding the record", 0.02);
+  const edit = lib.edit(song.id);
   const blob = await lib.file(song.id, (p) => step("Fetching the record", 0.02 + 0.3 * p), signal);
   signal?.throwIfAborted();
   step("Unpacking the record", 0.34);
@@ -95,8 +96,8 @@ async function loadFile(lib: Library, song: Song, step: Step, signal?: AbortSign
   catch { throw new Error("This browser cannot read that audio file. MP3, M4A, WAV and FLAC usually work."); }
   signal?.throwIfAborted();
 
-  const kept = await maps.get(song.id);
-  if (kept?.v === ANALYSIS_VERSION && kept.size === size) { step("Ready", 1); return { tracks: { band }, map: kept.map }; }
+  const kept = await maps.get(song.id).catch(() => undefined);
+  if (kept?.v === ANALYSIS_VERSION && kept.size === size) { step("Ready", 1); return { tracks: { band }, map: playable(kept.map) }; }
 
   // Prepare the audio for analysis in slices, so the loading screen keeps moving.
   const chs = Array.from({ length: Math.min(2, band.numberOfChannels) }, (_, c) => band.getChannelData(c));
@@ -108,7 +109,13 @@ async function loadFile(lib: Library, song: Song, step: Step, signal?: AbortSign
     signal?.throwIfAborted();
   }
   const map = await run<SongMap>(chartWorker(), { x, sr: analysisRate(band.sampleRate), bpm: song.bpm }, [x.buffer], (p) => step("Learning the song", 0.46 + 0.52 * p), signal);
-  void maps.put(song.id, { v: ANALYSIS_VERSION, size, map });
+  if (lib.edit(song.id) === edit) void maps.put(song.id, { v: ANALYSIS_VERSION, size, map });
   step("Ready", 1);
-  return { tracks: { band }, map };
+  return { tracks: { band }, map: playable(map) };
+}
+
+/** Silence, speech or a two-second jingle leaves nothing to play. Say so, rather than open an empty stage. */
+function playable(map: SongMap): SongMap {
+  if (arrange(map, "expert").notes.length < 4) throw new Error("There is nothing in this file to play along to. Try a song with a clear beat.");
+  return map;
 }

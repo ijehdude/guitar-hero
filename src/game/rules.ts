@@ -11,6 +11,8 @@ export const ASSIST = 1.3;
 export const STRUM_GRACE = 0.065;
 /** After a hammer-on, a strum this soon was meant for the same note. */
 export const HOPO_GRACE = 0.08;
+/** Practice: seconds from the start until the part begins, with the song before it to lead you in. */
+export const RUN_UP = 2.4;
 /** Let go this close to the end of a hold and it still counts as finished. */
 export const HOLD_GRACE = 0.14;
 

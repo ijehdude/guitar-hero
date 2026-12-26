@@ -9,7 +9,7 @@ const LEN = REACH + NEAR;
 const BOARD_VERT = /* glsl */ `varying vec3 w; varying vec2 vUv2; void main() { vec4 p = modelMatrix * vec4(position, 1.0); w = p.xyz; vUv2 = uv; gl_Position = projectionMatrix * viewMatrix * p; }`;
 const BOARD_FRAG = /* glsl */ `
 varying vec3 w;
-uniform sampler2D art; uniform vec3 inkA, inkB, ice, lane[5]; uniform float held[5], flash[5], scroll, star, pulse, time, mirror;
+uniform sampler2D art; uniform vec3 inkA, inkB, ice, lane[5]; uniform float held[5], flash[5], scroll, star, pulse, time, mirror, glow, calm;
 float n1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(fract(sin(i * 91.7) * 4375.5), fract(sin((i + 1.0) * 91.7) * 4375.5), f); }
 void main() {
   float x = w.x / ${BOARD_W.toFixed(1)} + 0.5, along = -w.z + scroll, far = clamp(-w.z / ${REACH.toFixed(1)}, 0.0, 1.0);
@@ -28,12 +28,13 @@ void main() {
   for (int i = 0; i < 5; i++) {
     float cx = (float(i) + 0.5) / 5.0, m = smoothstep(0.108, 0.07, abs(x - cx));
     float run = exp(-max(0.0, -w.z) * 0.2) * smoothstep(${NEAR.toFixed(1)}, 0.6, w.z);
-    c += lane[i] * m * held[i] * run * 0.11;
-    c += lane[i] * m * flash[i] * exp(-max(0.0, -w.z) * 0.5) * 0.4;
+    float lum = dot(lane[i], vec3(0.2126, 0.7152, 0.0722)); // yellow would outshine blue
+    c += lane[i] * m * held[i] * run * min(0.11, 0.045 / lum);
+    c += lane[i] * m * flash[i] * exp(-abs(w.z) * 1.15) * min(0.34, glow / lum);
   }
   // star power runs up the edges
   float side = smoothstep(0.34, 0.5, abs(x - 0.5));
-  float surge = pow(0.5 + 0.5 * sin(along * 1.4 - time * 14.0), 6.0);
+  float surge = calm > 0.5 ? 0.3 : pow(0.5 + 0.5 * sin(along * 1.4 - time * 14.0), 6.0);
   c += ice * star * (0.018 + side * (0.10 + 0.55 * surge) + 0.03 * surge);
   c += vec3(0.05, 0.047, 0.043) * pulse * exp(-abs(w.z) * 0.5) * 0.35;
   gl_FragColor = vec4(c, 1.0 - smoothstep(0.72, 1.0, far));
@@ -83,10 +84,12 @@ export class Neck {
   private readonly speed: number;
   private readonly lefty: boolean;
   private readonly inkGlow: THREE.Color;
+  private readonly calm: boolean;
   private readonly m = new THREE.Matrix4();
   private readonly isBar: Uint8Array;
 
-  constructor(map: SongMap, art: THREE.Texture, inks: [THREE.Color, THREE.Color], speed: number, lefty: boolean) {
+  constructor(map: SongMap, art: THREE.Texture, inks: [THREE.Color, THREE.Color], speed: number, lefty: boolean, calm: boolean) {
+    this.calm = calm;
     this.map = map;
     this.speed = speed;
     this.lefty = lefty;
@@ -99,7 +102,7 @@ export class Neck {
       vertexShader: BOARD_VERT, fragmentShader: BOARD_FRAG, transparent: true,
       uniforms: {
         art: { value: art }, inkA: { value: inks[0] }, inkB: { value: inks[1] }, ice: { value: color(ICE) }, lane: { value: lanes },
-        held: { value: this.heldBy }, flash: { value: new Float32Array(LANES) }, scroll: { value: 0 }, star: { value: 0 }, pulse: { value: 0 }, time: { value: 0 }, mirror: { value: 0 },
+        held: { value: this.heldBy }, flash: { value: new Float32Array(LANES) }, scroll: { value: 0 }, star: { value: 0 }, pulse: { value: 0 }, time: { value: 0 }, mirror: { value: 0 }, glow: { value: 0.1 }, calm: { value: calm ? 1 : 0 },
       },
     });
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(BOARD_W, LEN, 1, 1), this.board);
@@ -182,22 +185,21 @@ export class Neck {
     u.scroll.value = f.t * this.speed;
     u.time.value = this.strings.uniforms.time.value = f.t;
     u.star.value += ((f.starOn ? 1 : 0) - u.star.value) * (1 - k(5));
-    const phase = f.beat - Math.floor(f.beat);
-    u.pulse.value = Math.exp(-phase * 5) * (0.35 + 0.65 * f.low);
+    u.pulse.value = f.kick;
     const fl = u.flash.value as Float32Array;
     for (let i = 0; i < LANES; i++) {
       const at = this.lefty ? LANES - 1 - i : i, down = f.held >> i & 1, on = f.holding >> i & 1;
-      this.heldBy[at] += (down - this.heldBy[at]) * (1 - k(down ? 60 : 14));
+      this.heldBy[at] += (down - this.heldBy[at]) * (1 - k(down ? 12 : 9)); // builds up while you hold: a run of quick taps must not flash the lanes
       this.flash[i] *= k(11);
-      if (on) this.flash[i] = Math.max(this.flash[i], 0.42 + 0.1 * Math.sin(f.t * 40));
+      if (on) this.flash[i] = Math.max(this.flash[i], 0.42 + (this.calm ? 0 : 0.1 * Math.sin(f.t * 40)));
       fl[at] = this.flash[i];
       this.ring[at] = on ? Math.max(this.ring[at] * k(5), 0.5 + 0.5 * f.whammy) : this.ring[at] * k(5);
       this.press[i] += ((down ? -0.55 : 0) - this.press[i]) * (1 - k(down ? 40 : 18));
-      const p = this.pistons[i];
+      const p = this.pistons[i], lit = this.calm ? 0.5 * this.heldBy[at] : down;
       p.position.y = 0.06 + this.press[i] * 0.11;
-      p.material.emissiveIntensity = 0.55 * down + 2.4 * this.flash[i];
-      this.lights[i].emissiveIntensity = 0.32 + 1.5 * down + 3 * this.flash[i];
-      this.rims[i].emissiveIntensity = 0.12 * down + 0.8 * this.flash[i];
+      p.material.emissiveIntensity = 0.55 * lit + 1.4 * this.flash[i];
+      this.lights[i].emissiveIntensity = 0.32 + 1.1 * lit + 1.6 * this.flash[i];
+      this.rims[i].emissiveIntensity = 0.12 * lit + 0.5 * this.flash[i];
     }
     const hot = f.starOn ? 2.6 : [0.35, 0.7, 1.1, 1.7][f.streakMult - 1] ?? 0.35;
     for (const r of this.rails) {

@@ -5,11 +5,12 @@ import { dress, palette } from "./tint.ts";
 import { FACE, poster } from "../art/poster.ts";
 import type { Song } from "../library/catalog.ts";
 import type { Outcome } from "./show.ts";
+import { DIFFICULTIES, type Difficulty } from "../chart/types.ts";
 import { change, settings } from "../app/settings.ts";
 import { play as sfx } from "../audio/sfx.ts";
 import { NAMES } from "./sheet.ts";
 
-export interface ResultHooks { again(): void; practice(from: number, to: number): void; noFail(): void; wall(): void }
+export interface ResultHooks { again(): void; level(d: Difficulty): void; practice(from: number, to: number): void; noFail(): void; wall(): void }
 
 interface Part { name: string; from: number; to: number; hit: number; all: number }
 
@@ -32,6 +33,7 @@ export class Results {
   private readonly size: ResizeObserver;
   private readonly offBack: () => void;
   private readonly stamped: string[];
+  private printed = 0;
 
   constructor(o: Outcome, record: boolean, hooks: ResultHooks) {
     this.o = o;
@@ -39,7 +41,7 @@ export class Results {
     const t = o.tally, d = NAMES[o.gig.chart.difficulty], failed = o.end === "failed", pct = Math.floor(t.accuracy * 100);
     this.stamped = failed ? [d, `${Math.round((o.at / o.gig.loaded.map.duration) * 100)}% of the way`] : [d, t.fullCombo ? "Full combo" : `${pct}%`];
     const secs = parts(o), worst = secs.filter((p) => p.all >= 8 && p.hit / p.all < 0.9).sort((a, b) => a.hit / a.all - b.hit / b.all)[0];
-    const last = secs.filter((p) => p.from <= o.at).at(-1);
+    const last = secs.filter((p) => p.from <= o.at).at(-1), rank = DIFFICULTIES.indexOf(o.gig.chart.difficulty), up = DIFFICULTIES[rank + 1], down = DIFFICULTIES[rank - 1];
     const offs = [...t.offsets].filter((x) => !Number.isNaN(x)).sort((a, b) => a - b), mid = (offs[offs.length >> 1] ?? 0) * 1000;
 
     const head = failed ? "The crowd walked out" : t.fullCombo ? "Every single note" : record && t.score > 0 ? "New best" : pct >= 95 ? "They want an encore" : pct >= 80 ? "Good show" : pct >= 60 ? "You got through it" : "Rough night";
@@ -49,16 +51,17 @@ export class Results {
         h("div", { class: "sheet-head" }, h("h2", { class: "shown" }, head), h("p", { class: "who" }, `${this.song.title}, ${d.toLowerCase()}`)),
         h("div", { class: "total" }, h("b", { class: "num" }, count(t.score)), starRow(t.stars, t.fullCombo)),
         h("dl", { class: "stats" }, stat("Notes hit", `${count(t.hits)} of ${count(t.hits + t.misses)}`), stat("On the dot", `${t.hits ? Math.round((t.perfects / t.hits) * 100) : 0}%`), stat("Longest streak", count(t.bestStreak))),
-        this.timeline(secs.filter((p) => p.from <= o.at), worst),
+        t.hits > 0 && this.timeline(secs.filter((p) => p.from <= o.at), worst),
         worst && !failed && h("p", { class: "advice" }, h("span", null, h("b", { class: "slip" }, worst.name), ` is where it slipped: ${Math.floor((worst.hit / worst.all) * 100)}%.`), h("button", { type: "button", class: "quiet", onclick: () => hooks.practice(worst.from, worst.to) }, "Practice it")),
-        failed && h("p", { class: "advice" }, "You can keep playing even if the crowd leaves.", h("button", { type: "button", class: "quiet", onclick: () => hooks.noFail() }, "Play without failing")),
+        !worst && !failed && up && pct >= 95 && h("p", { class: "advice" }, `Not much left to learn on ${d.toLowerCase()}.`, h("button", { type: "button", class: "quiet", onclick: () => hooks.level(up) }, `Play it on ${up}`)),
         !failed && offs.length > 40 && Math.abs(mid) > 14 && this.timing(mid),
-        h("div", { class: "sheet-go" },
-          h("button", { type: "button", class: "go", "data-first": true, onclick: () => hooks.again() }, h("span", null, failed ? "Try again" : "Play again")),
-          h("div", { class: "row" },
-            failed && last && h("button", { type: "button", class: "quiet", onclick: () => hooks.practice(last.from, last.to) }, `Practice ${last.name.toLowerCase()}`),
-            h("button", { type: "button", class: "quiet", onclick: () => void this.share() }, icon("share"), "Share poster"),
-            h("button", { type: "button", class: "quiet", onclick: () => { this.destroy(); hooks.wall(); } }, "Back to the wall")))));
+        h("div", { class: "sheet-go" }, h("button", { type: "button", class: "go", "data-first": true, onclick: () => hooks.again() }, h("span", null, failed ? "Try again" : "Play again"))),
+        h("div", { class: "row more" },
+          failed && down && h("button", { type: "button", class: "quiet", onclick: () => hooks.level(down) }, `Play it on ${down}`),
+          failed && h("button", { type: "button", class: "quiet", onclick: () => hooks.noFail() }, "Play without failing"),
+          failed && last && h("button", { type: "button", class: "quiet", onclick: () => hooks.practice(last.from, last.to) }, `Practice ${last.name.toLowerCase()}`),
+          !failed && h("button", { type: "button", class: "quiet", onclick: () => void this.share() }, icon("share"), "Share poster"),
+          h("button", { type: "button", class: "quiet", onclick: () => { this.destroy(); hooks.wall(); } }, "Back to the wall"))));
     dress(this.el, this.song.print);
     this.canvas.setAttribute("aria-label", `Poster for ${this.song.title}, stamped ${this.stamped.join(", ")}`);
     this.size = new ResizeObserver(() => this.print());
@@ -91,7 +94,8 @@ export class Results {
     const box = this.canvas.parentElement!.getBoundingClientRect();
     if (box.width < 20) return;
     const hgt = Math.min(box.height, (box.width * 4) / 3), w = Math.round((hgt * 3) / 4), k = Math.min(2, Math.max(1.7, devicePixelRatio || 1), 1200 / w);
-    if (Math.abs(this.canvas.width - w * k) < 4) return;
+    if (Math.abs(this.printed - w * k) < 4) return;
+    this.printed = w * k;
     this.canvas.style.width = `${w}px`; this.canvas.style.height = `${Math.round(hgt)}px`;
     this.render(this.canvas, Math.round(w * k), Math.round(hgt * k));
   }
@@ -127,7 +131,7 @@ export class Results {
     this.render(c, 1080, 1440);
     const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
     if (!blob) return;
-    const file = new File([blob], `${this.song.title.replace(/[^\w ]+/g, "")} - Fretstorm.png`, { type: "image/png" });
+    const file = new File([blob], `${this.song.title.replace(/[^\p{L}\p{M}\p{N} ]+/gu, "").trim() || "Poster"} - Fretstorm.png`, { type: "image/png" });
     if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: `${this.song.title} on Fretstorm` }); return; } catch (e) { if ((e as Error).name === "AbortError") return; } }
     const a = h("a", { href: URL.createObjectURL(blob), download: file.name });
     a.click();

@@ -46,10 +46,10 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }`;
 const TRAIL_FRAG = /* glsl */ `
-varying vec2 q; varying vec4 c; varying float held, far; uniform float time;
+varying vec2 q; varying vec4 c; varying float held, far; uniform float time, calm;
 void main() {
   float x = abs(q.x), core = exp(-x * x * 9.0), body = smoothstep(1.0, 0.82, x);
-  float run = pow(0.5 + 0.5 * sin(q.y * 3.2 - time * 22.0), 3.0);
+  float run = calm > 0.5 ? 0.3 : pow(0.5 + 0.5 * sin(q.y * 3.2 - time * 22.0), 3.0);
   vec3 o = c.rgb * (body * 0.34 + core * 0.5);
   o += held * (c.rgb * (0.7 + 1.5 * run) * core + vec3(1.0) * core * core * (0.5 + run));
   gl_FragColor = vec4(o, body * (c.a > 1.5 ? 0.35 : 0.95) * (1.0 - smoothstep(0.7, 1.0, far)));
@@ -60,6 +60,7 @@ export class Gems {
   private readonly notes: readonly Note[];
   private readonly state: Uint8Array;
   private readonly speed: number;
+  private readonly calm: boolean;
   private readonly lefty: boolean;
   private readonly sets: { rim: THREE.InstancedMesh; dome: THREE.InstancedMesh; cap: THREE.InstancedMesh }[];
   private readonly marks: THREE.InstancedMesh[] = [];
@@ -77,11 +78,12 @@ export class Gems {
   private readonly tmp = new THREE.Color();
   private readonly longest: number;
 
-  constructor(notes: readonly Note[], state: Uint8Array, speed: number, lefty: boolean, shapes: boolean) {
+  constructor(notes: readonly Note[], state: Uint8Array, speed: number, lefty: boolean, shapes: boolean, calm: boolean) {
     this.notes = notes;
     this.state = state;
     this.speed = speed;
     this.lefty = lefty;
+    this.calm = calm;
     this.longest = notes.reduce((m, n) => Math.max(m, n.len), 0);
     const rimMat = new THREE.MeshStandardMaterial({ color: "#ffffff", metalness: 1, roughness: 0.24 });
     const domeMat = new THREE.MeshStandardMaterial({ color: "#ffffff", metalness: 0.05, roughness: 0.2, envMapIntensity: 0.9 });
@@ -119,7 +121,7 @@ export class Gems {
     const tg = new THREE.PlaneGeometry(1, 1, 1, 40);
     tg.setAttribute("place", new THREE.InstancedBufferAttribute(this.place, 4).setUsage(THREE.DynamicDrawUsage));
     tg.setAttribute("tone", new THREE.InstancedBufferAttribute(this.tone, 4).setUsage(THREE.DynamicDrawUsage));
-    this.trail = new THREE.InstancedMesh(tg, new THREE.ShaderMaterial({ vertexShader: TRAIL_VERT, fragmentShader: TRAIL_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time: { value: 0 }, whammy: { value: 0 } } }), 48);
+    this.trail = new THREE.InstancedMesh(tg, new THREE.ShaderMaterial({ vertexShader: TRAIL_VERT, fragmentShader: TRAIL_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time: { value: 0 }, whammy: { value: 0 }, calm: { value: calm ? 1 : 0 } } }), 48);
     this.trail.frustumCulled = false;
     this.trail.renderOrder = 3;
     this.group.add(this.trail);
@@ -131,7 +133,7 @@ export class Gems {
     while (this.first < notes.length && notes[this.first].t + this.longest < f.t - NEAR / speed) this.first++;
     const count = [0, 0], marks = [0, 0, 0, 0, 0];
     let bars = 0, trails = 0;
-    const throb = 0.5 + 0.5 * Math.cos((f.beat - Math.floor(f.beat)) * Math.PI * 2);
+    const throb = this.calm ? 0.5 : 0.5 + 0.5 * Math.cos((f.beat - Math.floor(f.beat)) * Math.PI * 2);
     for (let i = this.first; i < notes.length; i++) {
       const n = notes[i], z = -(n.t - f.t) * speed;
       if (z < -REACH) break;

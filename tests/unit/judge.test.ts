@@ -60,6 +60,15 @@ test("strum: frets alone do nothing, the strum plays them", () => {
   j.strum(1.02); assert.deepEqual(log, ["hit 0"]);
 });
 
+test("two thumbs on one fret: each landing is a press, and the fret is held until both are gone", () => {
+  const { j, log } = rig([note(1, G), note(1.15, G), note(1.3, G)], "tap");
+  j.press(0, 1); j.press(0, 1.15); j.press(0, 1.3);
+  assert.deepEqual(log, ["hit 0", "hit 1", "hit 2"]);
+  const s = rig([note(1, G)], "strum");
+  s.j.press(0, 0.9); s.j.press(0, 1); s.j.advance(1.2);
+  assert.deepEqual(s.log, ["miss 0"], "with a strum bar, only the strum plays");
+});
+
 test("strum: lower fingers may rest under a single note, but chords must be exact", () => {
   const a = rig([note(1, B)], "strum");
   a.j.press(0, 0.5); a.j.press(3, 0.9); a.j.strum(1);
@@ -100,6 +109,18 @@ test("strum: strumming a hammer-on is forgiven, strumming at nothing is not", ()
   assert.deepEqual(log.slice(2), ["stray -1"]);
 });
 
+test("strum: right after a hammer-on, a strum belongs to whichever note is nearer", () => {
+  const notes = [note(1, G), note(1.12, R, { hopo: true }), note(1.2, Y)];
+  const early = rig(notes, "strum");
+  early.j.press(0, 0.95); early.j.strum(1); early.j.press(1, 1.12); early.j.press(2, 1.18); early.j.strum(1.19);
+  early.j.advance(2);
+  assert.deepEqual(early.log, ["hit 0", "hit 1", "hit 2"], "the next note, a hair early");
+  const habit = rig(notes, "strum");
+  habit.j.press(0, 0.95); habit.j.strum(1); habit.j.press(1, 1.12); habit.j.strum(1.13); habit.j.press(2, 1.19); habit.j.strum(1.2);
+  habit.j.advance(2);
+  assert.deepEqual(habit.log, ["hit 0", "hit 1", "hit 2"], "the hammered note, strummed out of habit");
+});
+
 test("strum: fingers set early for a hammer-on play it when it arrives", () => {
   const { j, log } = rig([note(1, G), note(1.18, Y, { hopo: true })], "strum");
   j.press(0, 0.95); j.strum(1); j.press(2, 1.05);
@@ -118,6 +139,21 @@ test("holds pay out, drop, and forgive the last moment", () => {
   const chord = rig([note(1, G | O, { len: 1 })], "tap");
   chord.j.press(0, 1); chord.j.press(4, 1); chord.j.release(0, 1.3); chord.j.advance(2.1);
   assert.deepEqual(chord.log, ["hit 0", "hold 0 done 2.00"], "one finger of a chord keeps it ringing on glass");
+});
+
+test("coming back to a note: it is open for as long as the first time, and what was half done is forgotten", () => {
+  const { j, log } = rig([note(1, G), note(1.5, G | Y), note(2, R)], "tap");
+  j.press(0, 1); j.release(0, 1.1);
+  j.press(0, 1.49); j.release(0, 1.5); // one finger of the chord, and then the pause
+  assert.ok(Math.abs(j.rewind() - 1.42) < 1e-9);
+  j.press(0, 1.48); j.press(2, 1.5);
+  assert.deepEqual(log, ["hit 0", "hit 1"]);
+  assert.ok(Math.abs(j.rewind() - 1.92) < 1e-9);
+  const s = rig([note(1, G)], "strum");
+  s.j.strum(0.99); s.j.rewind(); s.j.advance(1.05);
+  assert.deepEqual(s.log, [], "a strum still waiting for the fingers is no mistake");
+  s.j.advance(2);
+  assert.equal(s.j.rewind(), Infinity, "nothing left to play");
 });
 
 test("input a little older than the last frame is still judged at its own time", () => {

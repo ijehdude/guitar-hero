@@ -1,5 +1,5 @@
 /** One song, up close: the full poster, your records, and the way in. */
-import { clock, h, icon, isTouch, starRow } from "./dom.ts";
+import { clock, h, icon, isTouch, starRow, toast } from "./dom.ts";
 import { onBack } from "./dialog.ts";
 import { dress } from "./tint.ts";
 import { poster } from "../art/poster.ts";
@@ -37,9 +37,12 @@ export class Sheet {
   private readonly offBack: () => void;
   private readonly size: ResizeObserver;
   private loaded: Loaded | null = null;
+  private edit = -1; // which version of the file that is
+  private readonly offLib: () => void;
   private wanted: Ask | null = null;
   private preview: Player | null = null;
   private timer = 0;
+  private printed = 0;
   private gone = false;
 
   constructor(lib: Library, song: Song, hooks: SheetHooks) {
@@ -48,19 +51,20 @@ export class Sheet {
     this.hooks = hooks;
     const group = h("fieldset", { class: "levels" }, h("legend", { class: "sr" }, "Difficulty"), DIFFICULTIES.map((d) => this.level(d)));
     this.go = h("button", { type: "button", class: "go", "data-first": true, onclick: () => this.ask("show") }, h("i", { class: "fill" }), this.label);
-    const extra = h("div", { class: "row" },
+    const extra = h("div", { class: "row more" },
       h("button", { type: "button", class: "quiet", onclick: () => this.ask("practice") }, "Practice a part"),
-      h("button", { type: "button", class: "quiet", onclick: () => this.ask("watch") }, "Watch it played"));
+      h("button", { type: "button", class: "quiet", onclick: () => this.ask("watch") }, "Watch it played"), this.drop());
     const x = h("button", { type: "button", class: "round back", "aria-label": "Back to the wall", onclick: () => this.close() }, icon("back"));
     this.el = h("section", { class: "sheet", "aria-label": `${song.title} by ${song.artist}`, "data-front": true }, x,
       h("div", { class: "sheet-poster" }, this.canvas),
       h("div", { class: "sheet-side" },
         h("div", { class: "sheet-head" }, h("h2", null, song.title), h("p", { class: "who" }, song.artist), song.blurb && h("p", { class: "blurb" }, song.blurb), this.facts),
-        group, this.keys(), this.problem, h("div", { class: "sheet-go" }, this.go, extra, this.drop())));
+        group, this.keys(), this.problem, h("div", { class: "sheet-go" }, this.go), extra));
     dress(this.el, song.print);
     this.describe();
     this.size = new ResizeObserver(() => this.print());
     this.offBack = onBack(() => this.shut());
+    this.offLib = lib.onChange(() => { if (this.edit >= 0 && lib.edit(song.id) !== this.edit) { this.loaded = null; this.hush(); this.describe(); void this.fetch(); } }); // the file was replaced while we were looking
   }
 
   /** Call once it is on the page. */
@@ -76,7 +80,8 @@ export class Sheet {
     const box = this.canvas.parentElement!.getBoundingClientRect();
     if (box.width < 20) return;
     const hgt = Math.min(box.height, (box.width * 4) / 3), w = Math.round((hgt * 3) / 4), k = Math.min(2, Math.max(1.7, devicePixelRatio || 1), 1200 / w);
-    if (Math.abs(this.canvas.width - w * k) < 4) return;
+    if (Math.abs(this.printed - w * k) < 4) return;
+    this.printed = w * k;
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${Math.round(hgt)}px`;
     poster(this.canvas, this.song, Math.round(w * k), Math.round(hgt * k), this.song.bpm ? `${this.song.bpm} bpm` : "");
@@ -108,7 +113,13 @@ export class Sheet {
 
   private drop(): HTMLElement | null {
     if (!this.lib.isSaved(this.song.id)) return null;
-    return h("button", { type: "button", class: "tiny", onclick: () => { void this.lib.removeSaved(this.song.id); this.close(); } }, "Remove from this device");
+    const { id, title } = this.song;
+    const remove = async () => {
+      const gone = await this.lib.removeSaved(id), undo = gone?.undo;
+      if (gone) toast(`${title} was removed.`, 7000, undo && ["Undo", () => void undo().then((r) => { if (r !== "new") toast(r === "there" ? `${title} is already on the wall.` : `${title} could not be put back. Add the file again.`, 7000); })]);
+      else toast(`${title} could not be removed: this device's storage is not answering. Try again in a moment.`, 7000);
+    };
+    return h("button", { type: "button", class: "tiny", onclick: () => { void remove(); this.close(); } }, "Remove from this device");
   }
 
   private describe(): void {
@@ -124,20 +135,22 @@ export class Sheet {
   // --- getting it ready ------------------------------------------------------
 
   private async fetch(): Promise<void> {
+    const edit = (this.edit = this.lib.edit(this.song.id));
     this.problem.textContent = "";
     this.go.classList.add("busy");
     try {
-      const l = await load(this.lib, this.song, (text, p) => this.progress(text, p), this.stop.signal);
-      if (this.gone) return;
+      const l = await load(this.lib, this.song, (text, p) => { if (edit === this.edit) this.progress(text, p); }, this.stop.signal);
+      if (this.gone || edit !== this.edit) return;
       this.loaded = l;
       this.go.classList.remove("busy");
       this.go.style.setProperty("--p", "1");
       this.label.textContent = "Play";
       this.describe();
-      if (this.wanted) this.ask(this.wanted);
-      else this.sample();
+      const a = this.wanted;
+      this.wanted = null; // asked once, answered once
+      if (a) this.ask(a); else this.sample();
     } catch (e) {
-      if (this.gone || (e as Error).name === "AbortError") return;
+      if (this.gone || edit !== this.edit || (e as Error).name === "AbortError") return;
       this.go.classList.remove("busy");
       this.go.style.setProperty("--p", "0");
       this.wanted = null;
@@ -189,6 +202,7 @@ export class Sheet {
     if (this.gone) return;
     this.gone = true;
     this.offBack();
+    this.offLib();
     this.stop.abort();
     this.size.disconnect();
     this.hush();

@@ -60,9 +60,16 @@ export function morph(change: () => void): void {
 }
 
 let toastBox: HTMLElement | null = null;
-export function toast(text: string, ms = 4200): void {
-  toastBox ??= document.body.appendChild(h("div", { class: "toasts", role: "status" }));
-  const t = h("div", { class: "toast" }, text);
+/** Passing remarks belong to the screen they were made on. Those with a button stay, so that Undo is still there. */
+export function hush(): void { for (const t of [...(toastBox?.children ?? [])]) if (!t.querySelector("button")) t.remove(); }
+/** `act` adds a button, such as Undo. */
+export function toast(text: string, ms = 4200, act?: [label: string, f: () => void]): void {
+  toastBox ??= h("div", { class: "toasts", role: "status" });
+  // An open panel covers everything that is not inside it.
+  const front = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  if (toastBox.parentElement !== front) front.append(toastBox);
+  const go = () => { t.classList.add("gone"); setTimeout(() => t.remove(), 300); };
+  const t: HTMLElement = h("div", { class: "toast" }, h("span", null, text), act && h("button", { type: "button", onclick: (e: Event) => { (e.currentTarget as HTMLButtonElement).disabled = true; act[1](); go(); } }, act[0])); // once is enough
   toastBox.append(t);
-  setTimeout(() => { t.classList.add("gone"); setTimeout(() => t.remove(), 300); }, ms);
+  setTimeout(go, ms);
 }

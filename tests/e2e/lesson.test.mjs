@@ -3,6 +3,12 @@ import { assert, game, onStage, open, perform, press } from "./kit.mjs";
 /** The sound check: it tells you what to press, sees that you did, and is not offered again. */
 export default async function () {
   const t = await open(), { page } = t;
+  // Whoever changes their mind while the band warms up is back on the wall at once.
+  await press(t, "New here?");
+  await page.waitForSelector(".curtain");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".curtain", { state: "detached" });
+  assert.deepEqual(await page.evaluate(() => [document.querySelector(".wall").inert, !!window.__fretstorm.show, document.activeElement.textContent.slice(0, 9)]), [false, false, "New here?"]);
   await press(t, "New here?");
   await onStage(t);
   await page.waitForSelector(".note:not(:empty)");

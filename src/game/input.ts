@@ -55,8 +55,11 @@ export class Input {
     bind(b.pause, () => on.pause());
 
     const o = { signal: this.off.signal };
+    // Shortcuts belong to the browser, unless the player gave that very key a job.
+    const ours = (k: string) => this.keys.has(k + "Left") || this.keys.has(k + "Right");
+    const shortcut = (e: KeyboardEvent) => e.metaKey || (e.ctrlKey && !ours("Control")) || (e.altKey && !ours("Alt"));
     window.addEventListener("keydown", (e) => {
-      if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!this.enabled || shortcut(e)) return;
       const f = this.keys.get(e.code);
       if (!f) return;
       e.preventDefault();
@@ -64,7 +67,11 @@ export class Input {
       this.at = e.timeStamp;
       f();
     }, o);
-    window.addEventListener("keyup", (e) => { const f = this.ups.get(e.code); if (f) { this.at = e.timeStamp; f(); } }, o);
+    window.addEventListener("keyup", (e) => {
+      if (this.enabled && this.keys.has(e.code)) e.preventDefault(); // or a lone Alt opens the browser's menu
+      const f = this.ups.get(e.code);
+      if (f) { this.at = e.timeStamp; f(); }
+    }, o);
     window.addEventListener("blur", () => this.letGo(), o);
 
     surface.addEventListener("pointerdown", (e) => {
@@ -86,7 +93,7 @@ export class Input {
       this.at = e.timeStamp;
       this.up(f.lane);
       f.lane = lane;
-      this.down(lane);
+      this.down(lane, false);
     }, o);
     const lift = (e: PointerEvent) => { const f = this.fingers.get(e.pointerId); if (!f) return; this.fingers.delete(e.pointerId); this.at = e.timeStamp; this.up(f.lane); };
     window.addEventListener("pointerup", lift, o);
@@ -104,7 +111,8 @@ export class Input {
     return Math.abs(xs[current] - x) - d > Math.abs(xs[1] - xs[0]) * 0.3 ? best : current;
   }
 
-  private down(lane: number): void { if (this.holds[lane]++ === 0) this.on.press(lane, this.at); }
+  /** Every finger that lands is a press, also where one still rests: that is how two thumbs play fast notes. The lane is let go with the last of them. */
+  private down(lane: number, lands = true): void { if (this.holds[lane]++ === 0 || lands) this.on.press(lane, this.at); }
   private up(lane: number): void { if (this.holds[lane] > 0 && --this.holds[lane] === 0) this.on.release(lane, this.at); }
 
   /** Let every fret go, for pauses and when the window loses the keyboard. */

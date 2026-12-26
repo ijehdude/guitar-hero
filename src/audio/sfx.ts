@@ -60,15 +60,17 @@ function buffer(name: Sfx): AudioBuffer {
 /** Make the sounds a song will need before it starts, so none is built mid-solo. */
 export function prepare(names: Sfx[]): void { for (const n of names) buffer(n); }
 
-export function play(name: Sfx, volume = 1, when = 0, pitch = 1): void {
+/** Returns the sound, for those who may have to stop it. */
+export function play(name: Sfx, volume = 1, when = 0, pitch = 1): AudioScheduledSourceNode | null {
   const c = audio();
-  if (c.state !== "running" || volume <= 0) return;
+  if (c.state !== "running" || volume <= 0) return null;
   const s = c.createBufferSource(), g = c.createGain();
   s.buffer = buffer(name);
   s.playbackRate.value = pitch;
   g.gain.value = volume;
   s.connect(g).connect(master());
   s.start(when);
+  return s;
 }
 
 /** One plucked string, for the wordmark on the title screen. */

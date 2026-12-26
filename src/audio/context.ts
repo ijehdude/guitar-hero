@@ -1,4 +1,6 @@
 /** The one AudioContext, opened on the first touch as browsers require. */
+import { onChange, settings } from "../app/settings.ts";
+
 let ctx: AudioContext | null = null;
 let out: GainNode | null = null;
 
@@ -6,6 +8,8 @@ export function audio(): AudioContext {
   if (!ctx) {
     ctx = new AudioContext({ latencyHint: "interactive" });
     out = ctx.createGain();
+    out.gain.value = settings.volume ** 2;
+    onChange(() => out!.gain.setTargetAtTime(settings.volume ** 2, ctx!.currentTime, 0.02));
     // A last safety net against clipping when effects pile on top of a loud master.
     const limit = ctx.createDynamicsCompressor();
     limit.threshold.value = -2; limit.knee.value = 2; limit.ratio.value = 12; limit.attack.value = 0.002; limit.release.value = 0.08;
@@ -15,11 +19,6 @@ export function audio(): AudioContext {
 }
 
 export function master(): GainNode { audio(); return out!; }
-
-export function setVolume(v: number): void {
-  if (!ctx) return;
-  out!.gain.setTargetAtTime(v * v, ctx.currentTime, 0.02);
-}
 
 /** Call from a user gesture. Safe to call often. */
 export async function unlock(): Promise<void> {

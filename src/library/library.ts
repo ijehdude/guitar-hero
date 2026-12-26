@@ -6,12 +6,14 @@
  *   host    your computer, paired once, streaming to this device alone
  */
 import { CATALOG, GROUPS, HOUSE, HOUSE_PRINTS, MINE, printFor, type Group, type Song } from "./catalog.ts";
-import { AUDIO_FILE, importId, matchFiles, norm, parseName } from "./names.ts";
-import { Shelf } from "./db.ts";
+import { AUDIO_FILE, fold, importId, matchFiles, ownSong, parseName } from "./names.ts";
+import { Shelf, type Added } from "./db.ts";
+import { maps } from "./maps.ts";
 import { ORIGINALS } from "../songs/originals.ts";
 import { change, read, settings, write } from "../app/settings.ts";
 
 export type Where = "house" | "folder" | "saved" | "host" | "none";
+export interface Imported { added: Song[]; refused: string[]; homeless: string[] }
 export type HostState = "none" | "checking" | "online" | "offline" | "refused";
 
 const audio = new Shelf<Blob>("fretstorm-media", "audio");
@@ -27,6 +29,8 @@ export class Library {
   private readonly house: Song[] = ORIGINALS.map((o) => ({ id: o.id, title: o.title, artist: o.artist, bpm: o.bpm, blurb: o.blurb, group: HOUSE.id, original: true, ...HOUSE_PRINTS[o.id] }));
   private extras = new Map<string, Song>();
   private readonly edits = new Map<string, number>();
+  private turn = 0;
+  private linked = ""; // the pairing this list came from
 
   constructor() { this.rebuild(); }
 
@@ -77,24 +81,30 @@ export class Library {
 
   /** Reach the paired computer. Safe to call again at any time. */
   async connect(): Promise<HostState> {
-    const h = settings.host;
+    const h = settings.host, turn = ++this.turn, late = () => turn !== this.turn;
+    this.linked = JSON.stringify(h);
     if (!h) { this.remote.clear(); return this.setHost("none"); }
     this.setHost("checking");
     try {
       const r = await fetch(`${base(h.baseUrl)}/manifest?token=${encodeURIComponent(h.token)}`, { cache: "no-store", signal: AbortSignal.timeout(9000) });
+      if (late()) return this.host;
       if (r.status === 401 || r.status === 403) return this.setHost("refused");
       if (!r.ok) return this.setHost("offline");
       const files = (((await r.json()) as { files?: unknown }).files as string[] | undefined) ?? [];
+      if (late()) return this.host;
       const { found, extra } = matchFiles(files.filter((f) => typeof f === "string" && AUDIO_FILE.test(f)), CATALOG);
       this.remote = found;
-      for (const s of extra) if (!this.extras.has(s.id)) this.extras.set(s.id, s);
+      for (const s of extra) { this.extras.set(s.id, s); if (this.saved.has(s.id)) this.keepName(s.id); }
       return this.setHost("online");
     } catch {
-      return this.setHost("offline");
+      return late() ? this.host : this.setHost("offline");
     }
   }
 
-  forgetHost(): void { change({ host: null }); this.remote.clear(); this.setHost("none"); }
+  /** Another tab may have paired this device, or unpaired it. */
+  follow(): void { if (JSON.stringify(settings.host) !== this.linked) void this.connect(); }
+
+  forgetHost(): void { change({ host: null }); void this.connect(); }
 
   private setHost(s: HostState): HostState { this.host = s; this.rebuild(); return s; }
 
@@ -109,32 +119,52 @@ export class Library {
 
   // --- files -----------------------------------------------------------------
 
-  /** Add the player's own files. They are copied into this browser and go nowhere else. */
-  async import(files: File[]): Promise<{ added: Song[]; refused: string[] }> {
+  /** Add the player's own files. They are copied into this browser and go nowhere else. `refused` are not music, `homeless` could not be stored. */
+  import(files: File[]): Promise<Imported> {
+    const job = this.importing.then(() => this.take(files)); // one lot after the other, so that each knows what is here
+    this.importing = job.catch(() => {});
+    return job;
+  }
+  private importing: Promise<unknown> = Promise.resolve();
+
+  private async take(files: File[]): Promise<Imported> {
     const ok = files.filter((f) => AUDIO_FILE.test(f.name) || f.type.startsWith("audio/"));
     const refused = files.filter((f) => !ok.includes(f)).map((f) => f.name);
     const { found, extra } = matchFiles(ok.map((f) => f.name), CATALOG);
-    const names = readNames();
-    const ids: string[] = [];
-    for (const [id, name] of found) {
-      const file = ok.find((f) => f.name === name)!;
-      if (!(await audio.put(id, file))) { refused.push(name); continue; }
+    const ids: string[] = [], homeless: string[] = [];
+    let shown = performance.now();
+    for (const [match, name] of found) {
+      const file = ok.find((f) => f.name === name)!, own = await this.another(match, file) ? ownSong(name) : extra.find((x) => x.id === match), id = own?.id ?? match;
+      if (ids.includes(id)) continue;
+      if (!(await audio.put(id, file))) { homeless.push(name); continue; }
       this.saved.add(id);
       this.edits.set(id, this.edit(id) + 1);
+      await maps.remove(id); // it belonged to the old file
       ids.push(id);
-      const s = extra.find((x) => x.id === id);
-      if (s) { this.extras.set(id, s); names[id] = { title: s.title, artist: s.artist }; }
+      if (own) { this.extras.set(id, own); this.keepName(id); } // at once: another import may be running, or the page may close
+      if (performance.now() - shown > 400) { this.rebuild(); shown = performance.now(); } // a hundred files take a while
     }
-    write(NAMES, names);
     this.rebuild();
-    return { added: ids.map((id) => this.find(id)!).filter(Boolean), refused };
+    return { added: ids.map((id) => this.find(id)!).filter(Boolean), refused, homeless };
   }
 
-  async removeSaved(id: string): Promise<void> {
-    await audio.remove(id);
-    this.saved.delete(id);
-    this.edits.set(id, this.edit(id) + 1);
-    this.rebuild();
+  /** Is the song on this device a different recording from this file? A live version must not wipe out the record. Asks the storage, since another tab may have filled it. */
+  private async another(id: string, file: File): Promise<boolean> {
+    if (id.startsWith("imp:")) return false;
+    if (await audio.get(importId(file.name)).catch(() => undefined)) return true; // this very file has a place of its own
+    const here = await audio.get(id).catch(() => null);
+    if (!here) return here === null; // no answer: rather one song too many
+    return here instanceof File && here.name ? importId(here.name) !== importId(file.name) : here.size !== file.size;
+  }
+
+  /** Null if the storage would not let go of it. `undo` puts it back, unless something has been added in its place since; there is none for a file too big to copy. */
+  async removeSaved(id: string): Promise<{ undo?: () => Promise<Added> } | null> {
+    const copy = await audio.get(id).then(async (b) => b && new File([await b.arrayBuffer()], b instanceof File ? b.name : "", { type: b.type })).catch(() => undefined);
+    const settle = (there: boolean) => { if (there) this.saved.add(id); else this.saved.delete(id); this.edits.set(id, this.edit(id) + 1); this.rebuild(); };
+    if (!(await audio.remove(id))) return null;
+    await maps.remove(id);
+    settle(false);
+    return copy ? { undo: async () => { const r = await audio.add(id, copy); if (r !== "failed") settle(true); return r; } } : {};
   }
 
   isSaved(id: string): boolean { return this.saved.has(id); }
@@ -143,7 +173,7 @@ export class Library {
   async file(id: string, progress: (p: number) => void, signal?: AbortSignal): Promise<Blob> {
     const where = this.where(id);
     if (where === "saved") {
-      const b = await audio.get(id);
+      const b = await audio.get(id).catch(() => { throw new Error("This device's storage is not answering. Try again, or reload the page."); });
       if (b) return b;
       this.saved.delete(id);
     }
@@ -152,8 +182,14 @@ export class Library {
     if (!h || !name) throw new Error("This song is not on this device. Reconnect your computer or import the file again.");
     const b = await download(`${base(h.baseUrl)}/audio/${encodeURIComponent(name)}?token=${encodeURIComponent(h.token)}`, progress, signal)
       .catch((e: unknown) => { if (signal?.aborted) throw e; void this.connect(); throw new Error("Your computer stopped answering. Check that it is awake and online, then try again."); });
-    if (await audio.put(id, b)) { this.saved.add(id); this.rebuild(); }
+    if ((await audio.add(id, new File([b], name, { type: b.type }))) !== "failed") { this.saved.add(id); this.keepName(id); this.rebuild(); }
     return b;
+  }
+
+  /** Titles come from file names, and those stay behind on the computer. Write them down here. */
+  private keepName(id: string): void {
+    const s = this.extras.get(id);
+    if (s) write(NAMES, { ...readNames(), [id]: { title: s.title, artist: s.artist } });
   }
 }
 
@@ -203,7 +239,7 @@ export function pair(text: string): boolean {
 }
 
 export function matches(s: Song, query: string): boolean {
-  const hay = norm(`${s.artist} ${s.title}`);
-  return norm(query).split(" ").every((w) => hay.includes(w));
+  const raw = `${s.artist} ${s.title}`, hay = fold(raw), words = fold(query);
+  return words ? words.split(" ").every((w) => hay.includes(w)) : raw.includes(query.trim()); // a band may well be called !!!
 }
 export { importId, parseName };

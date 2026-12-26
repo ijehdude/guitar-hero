@@ -31,7 +31,7 @@ export class Judge {
   holding = -1;
   private head = 0;
   private readonly style: Style;
-  private readonly window: number;
+  readonly window: number;
   private readonly on: JudgeHooks;
   private tapped = new Map<number, { mask: number; off: number }>();
   private strumAt = -Infinity; // a strum still waiting for the fingers
@@ -48,6 +48,13 @@ export class Judge {
     this.state = new Uint8Array(notes.length);
   }
 
+  /** The player stopped, and will come up to this place again: forget what was half done. Returns the moment from which the next note can be played. */
+  rewind(): number {
+    this.tapped.clear();
+    this.strumAt = -Infinity;
+    return (this.notes[this.next(this.head)]?.t ?? Infinity) - this.window;
+  }
+
   get done(): boolean { return this.head >= this.notes.length && this.holding < 0; }
 
   /** Start from the middle: everything before `t` is neither hit nor missed. */
@@ -56,6 +63,7 @@ export class Judge {
   }
 
   press(lane: number, t: number): void {
+    if (this.style === "strum" && this.held >> lane & 1) return; // a second finger on a fret changes nothing
     this.held |= 1 << lane;
     this.lastFret = t;
     if (this.style === "tap") this.tap(lane, t);
@@ -71,8 +79,11 @@ export class Judge {
 
   strum(t: number): void {
     if (this.style !== "strum") return;
-    // The player hammered the note and strummed it too. Forgive the strum.
-    if (this.hammered && t - this.lastHit < HOPO_GRACE) { this.hammered = false; return; }
+    // The player hammered the note and strummed it too. Forgive the strum, unless it is nearer to the next note.
+    if (this.hammered && t - this.lastHit < HOPO_GRACE) {
+      this.hammered = false;
+      if (!(Math.abs((this.notes[this.next(this.head)]?.t ?? Infinity) - t) < t - this.lastHit)) return;
+    }
     if (this.strumAt > -Infinity) this.failStrum(); // a second strum while the first still waited
     if (!this.pick(t)) this.strumAt = t;
   }

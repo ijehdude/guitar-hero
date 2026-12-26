@@ -68,7 +68,8 @@ export class Wall {
 
   private tile(song: Song): Tile {
     let t = this.tiles.get(song.id);
-    if (t) { t.song = song; return t; }
+    if (t && t.song.title === song.title && t.song.artist === song.artist) { t.song = song; return t; }
+    if (t) this.seen.unobserve(t.el);
     const canvas = h("canvas", { "aria-hidden": "true" }), rating = h("span", { class: "rating" });
     const el = h("button", { type: "button", class: "tile", "data-id": song.id, onclick: () => { play("pick", 0.5); this.hooks.open(this.tiles.get(song.id)!.song, el); } },
       h("span", { class: "sheet-of-paper", style: { "--stock": song.print.paper } }, canvas),
@@ -114,7 +115,7 @@ export class Wall {
   private render(): void {
     const q = this.search.value.trim();
     const songs = q ? this.lib.songs.filter((s) => matches(s, q)) : this.lib.songs;
-    const key = q + "|" + songs.map((s) => s.id).join();
+    const key = q + "|" + songs.map((s) => [s.id, s.artist, s.title].join("/")).join();
     if (key === this.shown) return;
     this.shown = key;
     const kids: Node[] = [];
@@ -129,7 +130,9 @@ export class Wall {
         if (g.id === HOUSE.id && !this.lib.songs.some((s) => !s.original)) kids.push(this.invite());
       }
     }
+    const on = document.activeElement as HTMLElement | null, mine = this.list.contains(on);
     this.list.replaceChildren(...kids);
+    if (mine && on!.isConnected) on!.focus({ preventScroll: true }); // songs may arrive while somebody is walking along the wall
     this.refresh();
   }
 
@@ -150,25 +153,28 @@ export class Wall {
 
   private async take(files: File[]): Promise<void> {
     if (!files.length) return;
-    const { added, refused } = await this.lib.import(files);
+    const { added, refused, homeless } = await this.lib.import(files);
     if (added.length) {
       this.search.value = "";
       this.render();
       const t = this.tiles.get(added[0].id);
-      morph(() => t?.el.scrollIntoView({ block: "center" }));
-      t?.el.focus();
+      if (!this.el.inert) { morph(() => t?.el.scrollIntoView({ block: "center" })); t?.el.focus(); }
       toast(added.length === 1 ? `${added[0].title} is on the wall.` : `${added.length} songs are on the wall.`);
     }
-    if (refused.length) toast(`Could not add ${refused.slice(0, 2).join(", ")}${refused.length > 2 ? ` and ${refused.length - 2} more` : ""}.`);
+    if (refused.length) toast(refused.length === 1 ? `${refused[0]} is not a music file.` : `${refused.length} of those are not music files.`);
+    if (homeless.length) toast(`${homeless.length === 1 ? homeless[0] : `${homeless.length} songs`} could not be kept on this device. Its storage may be full.`, 8000);
   }
 
   private drops(): void {
     const veil = h("div", { class: "drop" }, h("p", null, "Drop to add to ", h("b", null, MINE.label)));
     let depth = 0;
-    const files = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes("Files") && !this.el.inert;
-    window.addEventListener("dragenter", (e) => { if (files(e)) { depth++; if (!veil.isConnected) add(document.body, veil); } });
-    window.addEventListener("dragleave", (e) => { if (files(e) && --depth <= 0) { depth = 0; veil.remove(); } });
-    window.addEventListener("dragover", (e) => { if (files(e)) e.preventDefault(); });
-    window.addEventListener("drop", (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; veil.remove(); void this.take([...(e.dataTransfer?.files ?? [])]); });
+    const files = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+    const busy = () => document.querySelector(".show, .curtain, dialog[open]") !== null;
+    const done = () => { depth = 0; veil.remove(); };
+    window.addEventListener("dragenter", (e) => { if (files(e) && !busy()) { depth++; if (!veil.isConnected) add(document.body, veil); } });
+    window.addEventListener("dragleave", (e) => { if (files(e) && --depth <= 0) done(); });
+    // Even when there is no place for it now: left to itself, the browser would open the file in place of the game.
+    window.addEventListener("dragover", (e) => { if (!files(e)) return; e.preventDefault(); if (busy()) e.dataTransfer!.dropEffect = "none"; });
+    window.addEventListener("drop", (e) => { if (!files(e)) return; e.preventDefault(); done(); if (!busy()) void this.take([...(e.dataTransfer?.files ?? [])]); });
   }
 }

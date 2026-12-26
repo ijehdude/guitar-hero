@@ -31,6 +31,7 @@ for (const s of ORIGINALS) {
   });
   test(`${s.title}: charts at every difficulty`, () => {
     const map = scoreToMap(s), c = arrangeAll(map);
+    assert.equal(c.expert.notes[0].t, map.events[0].t, "the very first note is there to play");
     const nps = (d: keyof typeof c) => c[d].notes.length / map.duration;
     assert.ok(nps("easy") < nps("medium") && nps("medium") < nps("hard") && nps("hard") < nps("expert"));
     for (const d of ["easy", "medium", "hard", "expert"] as const) {

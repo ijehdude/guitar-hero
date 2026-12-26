@@ -32,7 +32,7 @@ export async function openSong(t, title, difficulty) {
   await t.page.waitForSelector(".sheet .go");
   if (difficulty) await t.page.getByRole("radio", { name: difficulty }).check({ force: true });
 }
-export async function ready(t) { await t.page.waitForFunction(() => document.querySelector(".go") && !document.querySelector(".go.busy")); }
+export async function ready(t) { await t.page.waitForFunction(() => document.querySelector(".go") && !document.querySelector(".go.busy"), null, { timeout: 90000 }); } // the band needs every core, and may not have them
 export async function onStage(t) { await t.page.waitForFunction(() => window.__fretstorm.show && !document.querySelector(".curtain")); }
 
 /** Plays the chart from `from` with the events a person's keyboard or thumbs would send. */
